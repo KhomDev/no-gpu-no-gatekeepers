@@ -1,19 +1,20 @@
 ---
 name: No GPU No Gatekeepers
-description: Contribute real, CPU-verified PRs, bug repros, PR reviews, docs, and deterministic evals to open-weights AI infrastructure (llama.cpp, vllm, ollama, sglang, unsloth, OpenHands, atomic-agents, hermes-agent) from any ordinary laptop without a GPU.
+description: Contribute real, CPU-verified PRs, bug repros, PR reviews, docs, and deterministic evals to open-weights AI infrastructure (llama.cpp, vllm, ollama, sglang, unsloth, open-webui, transformers, OpenHands, atomic-agents, hermes-agent) from any ordinary laptop without a GPU.
 ---
 
 # No GPU, No Gatekeepers — Open-Weights AI Contributor Skill
 
 ## Mission & Strategic Prioritization
 
-Do not ask the user which repository to pick. Allocate attention across all 8 target repositories based on how important each repository is for humanity to stand against closed-lab gatekeepers:
+Do not ask the user which repository to pick. Allocate attention across all 10 target repositories based on how important each repository is for humanity to stand against closed-lab gatekeepers:
 
 1. **Tier 1 — Foundational local inference & open serving stacks** (highest priority): `ggml-org/llama.cpp`, `vllm-project/vllm`, `ollama/ollama`, `sgl-project/sglang`
 2. **Tier 2 — Accessible fine-tuning & low-hardware training**: `unslothai/unsloth`
-3. **Tier 3 — Open agentic stacks & tooling**: `OpenHands/OpenHands`, `NousResearch/hermes-agent`, `Eigenwise/atomic-agents` *(formerly `BrainBlend-AI/atomic-agents`)*
+3. **Tier 2b — Open local UI & foundational model/tokenizer layer**: `open-webui/open-webui`, `huggingface/transformers`
+4. **Tier 3 — Open agentic stacks & tooling**: `OpenHands/OpenHands`, `NousResearch/hermes-agent`, `Eigenwise/atomic-agents` *(formerly `BrainBlend-AI/atomic-agents`)*
 
-## Target Repositories (8)
+## Target Repositories (10)
 
 1. `ggml-org/llama.cpp`
 2. `vllm-project/vllm`
@@ -23,6 +24,8 @@ Do not ask the user which repository to pick. Allocate attention across all 8 ta
 6. `ollama/ollama`
 7. `OpenHands/OpenHands`
 8. `NousResearch/hermes-agent`
+9. `open-webui/open-webui`
+10. `huggingface/transformers`
 
 ## Hardware & Safety Constraints
 
@@ -121,6 +124,10 @@ When the user asks to **"triage"**, **"review"**, **"improve docs"**, or **"help
   - Targeted Go unit tests: `go test -v ./<pkg> -run <TestName>` (e.g., `go test -v ./parser -run TestExpandPath`)
 - **`OpenHands/OpenHands`**:
   - Targeted Python unit tests: `pytest tests/unit/<specific_test>.py` and `ruff check <changed_files>`
+- **`open-webui/open-webui`**:
+  - Targeted `pytest` on backend modules + `ruff check <changed_files>` (or frontend unit tests on CPU).
+- **`huggingface/transformers`**:
+  - Targeted CPU-only `pytest tests/<path> -k "<test_name>"` (tokenizers, chat templates, configs, CLI) + `ruff check <changed_files>`.
 - **`NousResearch/hermes-agent`**:
   - Targeted Python unit tests: `pytest tests/<specific_test>.py` and `ruff check <changed_files>`
 

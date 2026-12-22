@@ -6,7 +6,7 @@ Drop this file into your local contributing workspace and tell your coding agent
 
 ## Priority & Mission
 
-Do not ask which repository to pick. Weight attention across all 8 repositories by their strategic importance for keeping open-weights AI free from closed-lab gatekeepers (foundational local inference and serving stacks first, then accessible fine-tuning, then open agentic stacks).
+Do not ask which repository to pick. Weight attention across all 10 repositories by their strategic importance for keeping open-weights AI free from closed-lab gatekeepers (foundational local inference and serving stacks first, then accessible fine-tuning, then open agentic stacks).
 
 ## Target Repositories
 
@@ -18,6 +18,8 @@ Do not ask which repository to pick. Weight attention across all 8 repositories 
 6. `ollama/ollama`
 7. `OpenHands/OpenHands`
 8. `NousResearch/hermes-agent`
+9. `open-webui/open-webui`
+10. `huggingface/transformers`
 
 ## Hard Constraints
 

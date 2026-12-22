@@ -6,7 +6,7 @@ Closed AI labs want intelligence behind paywalls, rate limits, silent policy fli
 
 The biggest myth keeping people on the sidelines is that you need an H100, a $4,000 workstation, or an expensive frontier AI subscription to contribute. **You don't.**
 
-A massive share of real bugs in `llama.cpp`, `vllm`, `ollama`, `sglang`, `unsloth`, `OpenHands`, `atomic-agents`, and `hermes-agent` live in plain CPU code:
+A massive share of real bugs in `llama.cpp`, `vllm`, `ollama`, `sglang`, `unsloth`, `open-webui`, `transformers`, `OpenHands`, `atomic-agents`, and `hermes-agent` live in plain CPU code:
 - GGUF metadata and dataset URL parsers
 - OpenAI-compatible HTTP servers and tool-call JSON parsers
 - Modelfile / Windows path expansion and CLI flags
@@ -44,7 +44,7 @@ Shallow clones (`git clone --depth 1`) and targeted CPU test runs keep disk, RAM
 
 ---
 
-## Target Repositories (8)
+## Target Repositories (10)
 
 Prioritized by strategic importance for open-weights AI standing against closed-lab gatekeepers:
 
@@ -56,6 +56,8 @@ Prioritized by strategic importance for open-weights AI standing against closed-
 6. [`OpenHands/OpenHands`](https://github.com/OpenHands/OpenHands)
 7. [`NousResearch/hermes-agent`](https://github.com/NousResearch/hermes-agent)
 8. [`Eigenwise/atomic-agents`](https://github.com/Eigenwise/atomic-agents) *(formerly `BrainBlend-AI/atomic-agents`)*
+9. [`open-webui/open-webui`](https://github.com/open-webui/open-webui)
+10. [`huggingface/transformers`](https://github.com/huggingface/transformers)
 
 ---
 
