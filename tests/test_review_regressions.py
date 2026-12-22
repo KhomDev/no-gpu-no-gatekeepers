@@ -1,4 +1,4 @@
-"""Red-first regression tests for all 16 review items.
+"""Red-first regression tests for every review finding.
 
 Covers:
 - Must-Fix #1-#7 (PS 5.1 double-quote arg injection, upstream alias fork bypass,
@@ -10,6 +10,9 @@ Covers:
   GPU filter env stripping & kernel catches, clean CLI errors & nonzero scout
   on missing gh, full sabotage/mutation gate coverage)
 - Ranking #15-#16 (strip template boilerplate before scoring, max 1 per repo)
+- TestLatestReview: [CPU] issues kept, stale scout_summary, failed issue lookup, upstream
+  fetch, upstream push refusal, scout filling its GO list, leak/DCO edge cases, AI-policy
+  notices, and the five gates earlier suites did not cover
 """
 
 from __future__ import annotations
@@ -141,7 +144,7 @@ class TestReviewRegressions(unittest.TestCase):
                 runner=fake_gh,
             )
             sess = stage04.scaffold_worktree(
-                state_dir,
+                state_dir, fetch=False,
                 worktree_root=wt_root,
                 fork_remote="fork",
                 fork_owner="octocat",
@@ -266,7 +269,7 @@ class TestReviewRegressions(unittest.TestCase):
                 issue_title="No fork test",
                 runner=fake_gh,
             )
-            sess = stage04.scaffold_worktree(state_dir, worktree_root=wt_root)
+            sess = stage04.scaffold_worktree(state_dir, worktree_root=wt_root, fetch=False)
             wt = Path(sess["worktree_path"])
             (wt / "app.py").write_text("def run():\n    return 2\n", encoding="utf-8")
             _git(wt, "add", "app.py")
@@ -422,7 +425,7 @@ class TestReviewRegressions(unittest.TestCase):
                 runner=fake_gh,
             )
             sess = stage04.scaffold_worktree(
-                state_dir,
+                state_dir, fetch=False,
                 worktree_root=wt_root,
                 fork_remote="fork",
                 fork_owner="octocat",
@@ -509,7 +512,7 @@ class TestReviewRegressions(unittest.TestCase):
                 pf = common.read_json_state(pf_path, expected_schema_type="preflight")
                 self.assertNotEqual(pf["verdict"], "GO", "Stale GO survived empty scout!")
             with self.assertRaises((common.StateError, common.PolicyGateError)):
-                stage04.scaffold_worktree(state_dir, worktree_root=wt_root)
+                stage04.scaffold_worktree(state_dir, worktree_root=wt_root, fetch=False)
 
     # ------------------------------------------------------------------
     # Must-Fix #7: Worktrees must start from upstream target branch, never HEAD or stale local
@@ -562,7 +565,7 @@ class TestReviewRegressions(unittest.TestCase):
                 },
                 schema_type="preflight",
             )
-            sess = stage04.scaffold_worktree(state_dir, worktree_root=wt_root)
+            sess = stage04.scaffold_worktree(state_dir, worktree_root=wt_root, fetch=False)
             self.assertEqual(
                 sess["base_sha"],
                 origin_dev_sha,
@@ -610,7 +613,7 @@ class TestReviewRegressions(unittest.TestCase):
                 schema_type="preflight",
             )
             with self.assertRaises(common.StateError):
-                stage04.scaffold_worktree(state_dir, worktree_root=wt_root)
+                stage04.scaffold_worktree(state_dir, worktree_root=wt_root, fetch=False)
 
     def test_07c_scaffold_prefers_fresher_origin_main_over_stale_local_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
@@ -661,7 +664,7 @@ class TestReviewRegressions(unittest.TestCase):
                 },
                 schema_type="preflight",
             )
-            sess = stage04.scaffold_worktree(state_dir, worktree_root=wt_root)
+            sess = stage04.scaffold_worktree(state_dir, worktree_root=wt_root, fetch=False)
             self.assertEqual(
                 sess["base_sha"],
                 origin_main_sha,
@@ -903,6 +906,7 @@ class TestReviewRegressions(unittest.TestCase):
                     str(state_dir),
                     "--worktree-root",
                     str(wt_root),
+                    "--no-fetch",
                     "--candidate",
                     "2",
                 ]
@@ -919,6 +923,7 @@ class TestReviewRegressions(unittest.TestCase):
                     str(state_dir),
                     "--worktree-root",
                     str(wt_root),
+                    "--no-fetch",
                     "--candidate",
                     "3",
                 ]
@@ -973,7 +978,7 @@ class TestReviewRegressions(unittest.TestCase):
                 },
                 schema_type="preflight",
             )
-            sess = stage04.scaffold_worktree(state_dir, worktree_root=wt_root)
+            sess = stage04.scaffold_worktree(state_dir, worktree_root=wt_root, fetch=False)
             wt = Path(sess["worktree_path"])
             (wt / "cfg.py").write_text('import os\nDATA = os.environ.get("DATA_DIR", ".")\n', encoding="utf-8")
             _git(wt, "add", "cfg.py")
@@ -1187,7 +1192,7 @@ class TestReviewRegressions(unittest.TestCase):
                 state_dir, repo_slug="org/demo", issue_number=3, issue_title="Gate checks", runner=gh_clean
             )
             sess = stage04.scaffold_worktree(
-                state_dir, worktree_root=wt_root, fork_remote="fork", fork_owner="octocat"
+                state_dir, fetch=False, worktree_root=wt_root, fork_remote="fork", fork_owner="octocat"
             )
             wt = Path(sess["worktree_path"])
 
@@ -1316,6 +1321,328 @@ class TestReviewRegressions(unittest.TestCase):
                 3,
                 f"Expected max 1 candidate per repo by default, got {repos_in_top3}",
             )
+
+
+
+def _issue(number: int, title: str = "CLI parser bug", labels: tuple[str, ...] = ()) -> dict:
+    return {
+        "number": number,
+        "title": title,
+        "body": "Steps to reproduce: run the CLI with a JSON config.",
+        "labels": [{"name": name} for name in labels],
+        "assignees": [],
+        "url": "",
+        "comments": [],
+    }
+
+
+class TestLatestReview(unittest.TestCase):
+    """One test per finding of the latest review, plus previously uncovered gates."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.state = self.tmp / ".ngng-state"
+        self.issues: dict[str, list[dict]] = {}
+        self.prs: list[dict] = []
+        self.broken: set[str] = set()
+        self.calls: list[list[str]] = []
+
+    def gh(self, argv, cwd, timeout):
+        """Fake gh; real git. Names in self.broken make that gh subcommand fail."""
+        argv = list(argv)
+        if argv[0] != "gh":
+            return common.run_cmd(argv, cwd, timeout)
+        self.calls.append(argv)
+        name = " ".join(argv[1:3])
+        if name in self.broken:
+            return common.CommandResult(argv, 1, "", "HTTP 403")
+        if name == "api user":
+            return common.CommandResult(argv, 0, "me\n", "")
+        if name == "issue view":
+            out: object = {"state": "OPEN", "labels": [], "assignees": []}
+        elif name == "issue list":
+            out = self.issues.get(argv[argv.index("--repo") + 1], [])
+        elif "--search" in argv:
+            needle = argv[argv.index("--search") + 1]
+            out = [p for p in self.prs if needle in p["title"]]
+        else:
+            out = self.prs[: int(argv[argv.index("--limit") + 1])]
+        return common.CommandResult(argv, 0, json.dumps(out), "")
+
+    def repos(self, *names: str, fork: bool = True, **extra) -> Path:
+        for name in names:
+            _init_clone_with_bare(
+                self.tmp,
+                name,
+                origin_url=f"https://github.com/org/{name}.git",
+                fork_url=f"https://github.com/me/{name}.git" if fork else None,
+            )
+        return _write_manifest(
+            self.tmp / "repos.json",
+            [
+                {"slug": f"org/{name}", "local_dir": name, "priority": i, **extra}
+                for i, name in enumerate(names, start=1)
+            ],
+        )
+
+    def session(self, number: int = 5, **extra) -> Path:
+        """Sync one repo, preflight it to GO and scaffold; return the worktree."""
+        stage01.sync_repos(self.repos("demo", **extra), self.tmp, self.state, runner=self.gh)
+        stage03.preflight_policy(self.state, "org/demo", number, "Bug", runner=self.gh)
+        sess = stage04.scaffold_worktree(
+            self.state, worktree_root=self.tmp / "wts", fetch=False, runner=self.gh
+        )
+        return Path(sess["worktree_path"])
+
+    def verify(self) -> dict:
+        return stage05.verify_patch(self.state, commands=[f'"{sys.executable}" -c "print(1)"'])
+
+    # --- Must-fix 1: GPU filter -------------------------------------------------
+    def test_cpu_tagged_issue_survives_cuda_mentions_in_body(self) -> None:
+        # Shape of vllm#76772: a CPU-backend bug whose body cites related CUDA issues.
+        body = (
+            "Backend: CPU (CUDA_VISIBLE_DEVICES='')\n"
+            "Related: #1 covers the CUDA KV-cache class; #2 covers triton kernels on H100."
+        )
+        is_gpu, _, _ = stage02.classify_gpu_only("[Bug]: [CPU] output capacity unchecked", body, [])
+        self.assertFalse(is_gpu)
+
+    def test_single_passing_gpu_mention_does_not_drop_cpu_bug(self) -> None:
+        body = "The JSON schema parser rejects valid input. Seen on my RTX 4090 box."
+        self.assertFalse(stage02.classify_gpu_only("Tokenizer crash", body, [])[0])
+
+    def test_other_accelerator_backends_count_as_gpu(self) -> None:
+        for title in ("[SYCL] SOFT_MAX returns wrong values", "cann: GELU_QUICK calls aclnnGelu"):
+            self.assertTrue(stage02.classify_gpu_only(title, "gguf cli json", [])[0], title)
+
+    def test_gpu_out_of_memory_is_not_cpu_only(self) -> None:
+        self.assertTrue(
+            stage02.classify_gpu_only("Out of memory", "CUDA OOM: no GPU memory left on H100", [])[0]
+        )
+        self.assertFalse(
+            stage02.classify_gpu_only("Crash", "CUDA build on a host with no GPU", [])[0]
+        )
+
+    # --- Must-fix 2: stale GO through scaffold --candidate ----------------------
+    def test_failed_scout_leaves_no_candidate_to_scaffold(self) -> None:
+        manifest = self.repos("demo")
+        self.issues = {"org/demo": [_issue(1)]}
+        ngng.run_scout(manifest, self.tmp, self.state, runner=self.gh)
+        self.broken = {"issue list"}
+        with self.assertRaises(common.PipelineError):
+            ngng.run_scout(manifest, self.tmp, self.state, runner=self.gh)
+        with self.assertRaises(common.StateError):
+            stage04.scaffold_worktree(
+                self.state, worktree_root=self.tmp / "wts", candidate=1, fetch=False, runner=self.gh
+            )
+
+    # --- Must-fix 3: failed issue lookup ----------------------------------------
+    def test_failed_issue_lookup_is_unverified_not_go(self) -> None:
+        stage01.sync_repos(self.repos("demo"), self.tmp, self.state, runner=self.gh)
+        self.broken = {"issue view"}
+        pf = stage03.preflight_policy(self.state, "org/demo", 1, "Bug", runner=self.gh)
+        self.assertEqual(pf["verdict"], "UNVERIFIED")
+        self.assertFalse(pf["gh_checked"])
+
+    def test_removed_gate_label_is_not_trusted_from_mining(self) -> None:
+        manifest = self.repos("demo", required_issue_labels=["ready-for-dev"])
+        stage01.sync_repos(manifest, self.tmp, self.state, runner=self.gh)
+        pf = stage03.preflight_policy(
+            self.state, "org/demo", 1, "Bug", issue_labels=["ready-for-dev"], runner=self.gh
+        )
+        self.assertEqual(pf["verdict"], "COMMENT_FIRST")
+
+    # --- Must-fix 4: scaffold fetches upstream ----------------------------------
+    def _stale_clone(self) -> tuple[Path, str]:
+        """A clone whose origin gained a commit it has not fetched. Returns (bare, new sha)."""
+        bare, _clone = _init_clone_with_bare(self.tmp, "demo")
+        manifest = _write_manifest(
+            self.tmp / "repos.json", [{"slug": "org/demo", "local_dir": "demo", "priority": 1}]
+        )
+        stage01.sync_repos(manifest, self.tmp, self.state, runner=self.gh)
+        stage03.preflight_policy(self.state, "org/demo", 5, "Bug", runner=self.gh)
+        other = self.tmp / "other"
+        _git(self.tmp, "clone", str(bare), str(other))
+        _git(other, "config", "user.name", "Upstream Dev")
+        _git(other, "config", "user.email", "dev@example.com")
+        _git(other, "commit", "--allow-empty", "-m", "newer upstream commit")
+        _git(other, "push", "origin", "main")
+        return bare, _git(other, "rev-parse", "HEAD")
+
+    def test_scaffold_starts_from_freshly_fetched_upstream(self) -> None:
+        _, newest = self._stale_clone()
+        sess = stage04.scaffold_worktree(
+            self.state, worktree_root=self.tmp / "wts", runner=self.gh
+        )
+        self.assertEqual(sess["base_sha"], newest)
+
+    def test_scaffold_refuses_when_fetch_fails_unless_told_otherwise(self) -> None:
+        bare, _ = self._stale_clone()
+        bare.rename(self.tmp / "gone.git")
+        with self.assertRaisesRegex(common.StateError, "no-fetch"):
+            stage04.scaffold_worktree(self.state, worktree_root=self.tmp / "wts", runner=self.gh)
+        sess = stage04.scaffold_worktree(
+            self.state, worktree_root=self.tmp / "wts", fetch=False, runner=self.gh
+        )
+        self.assertEqual(sess["base_ref"], "origin/main")
+
+    def test_scaffold_never_bases_work_on_the_fork(self) -> None:
+        stage01.sync_repos(self.repos("demo", fork=False), self.tmp, self.state, runner=self.gh)
+        _git(self.tmp / "demo", "remote", "set-url", "origin", "https://github.com/me/demo.git")
+        stage03.preflight_policy(self.state, "org/demo", 5, "Bug", runner=self.gh)
+        with self.assertRaisesRegex(common.StateError, "remote add upstream"):
+            stage04.scaffold_worktree(self.state, worktree_root=self.tmp / "wts", runner=self.gh)
+
+    # --- Scout ranking and speed ------------------------------------------------
+    def test_scout_keeps_looking_until_it_has_enough_go_candidates(self) -> None:
+        manifest = self.repos("a", "b", "c", "d")
+        self.issues = {f"org/{n}": [_issue(i)] for i, n in enumerate("abcd", start=101)}
+        self.prs = [{"number": 900, "title": "Fixes #101", "body": "", "url": "", "files": []}]
+        summary = ngng.run_scout(manifest, self.tmp, self.state, top=3, runner=self.gh)
+        results = summary["preflight_results"]
+        self.assertEqual([r["verdict"] for r in results], ["GO", "GO", "GO", "SKIP"])
+        self.assertEqual([r["index"] for r in results], [1, 2, 3, 4])
+        self.assertEqual(results[3]["issue"], 101)
+        # The top-ranked issue is a SKIP, so the promoted pick must be the next GO.
+        self.assertEqual(summary["selected"], {"repo": "org/b", "issue": 102, "verdict": "GO"})
+        pf = common.read_json_state(self.state / "preflight.json", "preflight")
+        self.assertEqual(pf["issue"]["number"], 102)
+        self.assertEqual(sum(c[1:3] == ["api", "user"] for c in self.calls), 1)
+
+    def test_mine_exits_nonzero_when_every_repo_fails(self) -> None:
+        stage01.sync_repos(self.repos("demo"), self.tmp, self.state, runner=self.gh)
+        env = {**os.environ, "GH_CONFIG_DIR": str(self.tmp), "GH_TOKEN": "invalid", "GH_HOST": "gh.invalid"}
+        res = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "ngng.py"), "mine", "--state-dir", str(self.state)],
+            capture_output=True, text=True, env=env, timeout=60, check=False,
+        )
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("org/demo", res.stderr)
+
+    def test_emoji_title_does_not_crash_piped_output(self) -> None:
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import ngng\n"
+            "item = dict(index=1, repo='a/b', issue=1, score=1, verdict='GO',"
+            " title='crash \\U0001f525', reasons=[])\n"
+            "ngng.run_scout = lambda **kw: dict(repos_count=1, candidate_count=1,"
+            " selected=None, preflight_results=[item])\n"
+            "raise SystemExit(ngng.main(['scout']))"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+        env["PYTHONIOENCODING"] = "cp1252"  # what a piped Windows process gets by default
+        res = subprocess.run(
+            [sys.executable, "-c", code, str(SCRIPTS_DIR)],
+            capture_output=True, env=env, timeout=30, check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
+        self.assertIn("crash \U0001f525", res.stdout.decode("utf-8"))
+
+    # --- File overlap, push target, titles --------------------------------------
+    def test_truncated_file_overlap_scan_is_reported(self) -> None:
+        stage01.sync_repos(self.repos("demo"), self.tmp, self.state, runner=self.gh)
+        self.prs = [
+            {"number": n, "title": "x", "body": "", "url": "", "files": [{"path": f"f{n}.py"}]}
+            for n in range(900, 905)
+        ]
+
+        def run(limit: int) -> dict:
+            return stage03.preflight_policy(
+                self.state, "org/demo", 1, "Bug",
+                target_files=["f904.py"], pr_scan_limit=limit, runner=self.gh,
+            )
+
+        partial = run(3)
+        self.assertTrue(partial["competing_prs"]["file_scan_truncated"])
+        self.assertTrue(any("3 newest open PRs" in r for r in partial["reasons"]))
+        full = run(50)
+        self.assertEqual(full["verdict"], "SKIP")
+        self.assertFalse(full["competing_prs"]["file_scan_truncated"])
+
+    def test_bundle_refuses_to_push_to_upstream(self) -> None:
+        wt = self.session()
+        (wt / "app.py").write_text("x = 1\n", encoding="utf-8")
+        _git(wt, "commit", "-am", "fix")
+        self.assertTrue(self.verify()["passed"])
+        with self.assertRaisesRegex(common.PolicyGateError, "points at upstream"):
+            stage06.render_pr_bundle(
+                self.state, fork_remote="origin", fork_owner="me", runner=self.gh
+            )
+        ok = stage06.render_pr_bundle(self.state, runner=self.gh)
+        self.assertIn("fork", ok["posix_commands"]["push"])
+
+    def test_title_never_ends_with_a_backslash(self) -> None:
+        self.assertEqual(common.sanitize_title("bad path C:\\dir\\"), "bad path C:\\dir")
+        self.assertEqual(common.sanitize_title("a" * 9 + "\\" + "b", max_len=10), "a" * 9)
+
+    # --- Leak scanner and DCO ---------------------------------------------------
+    def test_leak_scanner_catches_quoted_home_wsl_and_plus_prefixed_lines(self) -> None:
+        for text in ('"/home/alice"', "'/Users/alice'", "/mnt/c/Users/alice/x", "/cygdrive/c/Users/alice"):
+            self.assertTrue(common.scan_text_for_leaks(text), text)
+        for text in ("https://example.com/home/alice", "/homepage/alice", "src/home/view.py"):
+            self.assertEqual(common.scan_text_for_leaks(text), [], text)
+
+        wt = self.session()
+        token = "ghp_" + "a1B2" * 8
+        (wt / "notes.txt").write_text(f"++ {token}\n", encoding="utf-8")
+        _git(wt, "add", ".")
+        _git(wt, "commit", "-m", "add notes")
+        _git(wt, "config", "color.ui", "always")
+        ver = self.verify()
+        self.assertFalse(ver["passed"])
+        self.assertEqual(ver["leak_findings"][0]["kind"], "github_classic_pat")
+
+    def test_dco_accepts_one_character_names_and_rejects_missing_ones(self) -> None:
+        for good in ("\u674e <li@example.com>", "T <t@example.com>", "Ann B. Lee <a@example.com>"):
+            self.assertTrue(stage05.SIGNED_OFF_RE.search(f"fix\n\nSigned-off-by: {good}\n"), good)
+        for bad in ("<a@example.com>", "Ann Lee", "Ann <not-an-email>"):
+            self.assertIsNone(stage05.SIGNED_OFF_RE.search(f"fix\n\nSigned-off-by: {bad}\n"), bad)
+
+    # --- Upstream AI-contribution rules -----------------------------------------
+    def test_ai_contribution_rules_are_surfaced(self) -> None:
+        vllm = stage03.detect_policy_signals(
+            "",
+            "- [ ] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).",
+            agents_text="- **Human accountability.** Pure agent PRs are not allowed.",
+        )
+        self.assertTrue(vllm["pure_agent_prs_banned"])
+        self.assertTrue(vllm["pr_checklist_required"])
+        plain = stage03.detect_policy_signals("Run the tests before opening a PR.", "")
+        self.assertFalse(plain["pure_agent_prs_banned"] or plain["pr_checklist_required"])
+
+    # --- Gates earlier suites left uncovered ------------------------------------
+    def test_excluded_labels_are_filtered_when_mining(self) -> None:
+        stage01.sync_repos(self.repos("demo"), self.tmp, self.state, runner=self.gh)
+        self.issues = {"org/demo": [_issue(1, labels=("wontfix",)), _issue(2)]}
+        mined = stage02.mine_cpu_issues(self.state, max_per_repo=0, runner=self.gh)
+        self.assertEqual([c["number"] for c in mined["candidates"]], [2])
+
+    def test_worktree_inside_the_clone_is_refused(self) -> None:
+        stage01.sync_repos(self.repos("demo"), self.tmp, self.state, runner=self.gh)
+        stage03.preflight_policy(self.state, "org/demo", 1, "Bug", runner=self.gh)
+        with self.assertRaises(common.PathTraversalError):
+            stage04.scaffold_worktree(
+                self.state, worktree_root=self.tmp / "demo" / "wts", fetch=False, runner=self.gh
+            )
+
+    def test_dirty_clone_is_reported_dirty_and_not_pulled(self) -> None:
+        manifest = self.repos("demo")
+        (self.tmp / "demo" / "app.py").write_text("local edit\n", encoding="utf-8")
+        payload = stage01.sync_repos(manifest, self.tmp, self.state, pull=True, runner=self.gh)
+        self.assertEqual(payload["repos"][0]["status"], "dirty")
+        self.assertFalse(payload["repos"][0]["pulled"])
+
+    def test_bundle_rejects_verification_from_another_repo(self) -> None:
+        wt = self.session()
+        (wt / "app.py").write_text("x = 1\n", encoding="utf-8")
+        _git(wt, "commit", "-am", "fix")
+        self.verify()
+        path = self.state / "verification.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**data, "repo": "org/other"}), encoding="utf-8")
+        with self.assertRaisesRegex(common.PolicyGateError, "does not match session"):
+            stage06.render_pr_bundle(self.state, runner=self.gh)
 
 
 if __name__ == "__main__":

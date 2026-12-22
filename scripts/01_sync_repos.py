@@ -9,7 +9,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -19,14 +21,17 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from _common import (
     DEFAULT_STATE_DIR,
+    MAX_PARALLEL,
     CommandRunner,
     PipelineError,
     StateError,
     detect_fork_remote,
+    detect_gh_user,
     detect_toolchains,
     ensure_state_dir,
     resolve_contained_path,
     run_cmd,
+    use_utf8_output,
     validate_repo_slug,
     write_json_atomic,
 )
@@ -130,6 +135,7 @@ def inspect_local_repo(
     repos_root: Path,
     pull: bool = False,
     runner: CommandRunner = run_cmd,
+    user_lookup: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """Inspect a single local repository clone without mutating dirty working trees."""
     repo_path = resolve_contained_path(repos_root, entry["local_dir"])
@@ -171,6 +177,7 @@ def inspect_local_repo(
         entry["slug"],
         upstream_aliases=entry.get("upstream_aliases", ()),
         runner=runner,
+        user_lookup=user_lookup,
     )
     record["upstream_remote"] = remotes["upstream_remote"]
     record["fork_remote"] = remotes["fork_remote"]
@@ -198,6 +205,11 @@ def inspect_local_repo(
             record["notes"].append(
                 f"git pull --ff-only failed: {pull_res.stderr.strip() or pull_res.stdout.strip()}"
             )
+    elif pull and record["status"] == "clean":
+        record["notes"].append(
+            f"On {current_branch!r}, not {entry['default_branch']!r}; fast-forward skipped "
+            "(scaffold fetches the upstream target branch itself)."
+        )
 
     return record
 
@@ -212,10 +224,23 @@ def sync_repos(
     """Run Stage 1 and write <state_dir>/repos.json."""
     entries = load_manifest(manifest_path)
     ensure_state_dir(state_dir)
-    repos = [
-        inspect_local_repo(entry, repos_root=repos_root, pull=pull, runner=runner)
-        for entry in entries
-    ]
+    # One login lookup shared by every clone, made only if some clone needs it.
+    login_lock = threading.Lock()
+    login: list[str | None] = []
+
+    def user_lookup() -> str | None:
+        with login_lock:
+            if not login:
+                login.append(detect_gh_user(runner=runner))
+            return login[0]
+
+    def inspect(entry: dict[str, Any]) -> dict[str, Any]:
+        return inspect_local_repo(
+            entry, repos_root=repos_root, pull=pull, runner=runner, user_lookup=user_lookup
+        )
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+        repos = list(pool.map(inspect, entries))
     toolchains = detect_toolchains()
     payload: dict[str, Any] = {
         "manifest_path": str(manifest_path.resolve()),
@@ -260,6 +285,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8_output()
     args = build_parser().parse_args(argv)
     try:
         payload = sync_repos(

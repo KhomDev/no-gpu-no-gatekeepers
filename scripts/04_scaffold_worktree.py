@@ -35,6 +35,7 @@ from _common import (
     run_cmd,
     sanitize_branch_name,
     sanitize_slug,
+    use_utf8_output,
     validate_repo_slug,
     write_json_atomic,
 )
@@ -51,6 +52,9 @@ ECOSYSTEM_COMMANDS: dict[str, list[str]] = {
 }
 
 
+FETCH_TIMEOUT_SEC = 300.0
+
+
 def _is_within(child: Path, parent: Path) -> bool:
     try:
         child.resolve().relative_to(parent.resolve())
@@ -63,10 +67,15 @@ def _resolve_base_ref(
     repo_path: Path,
     target_branch: str,
     upstream_remote: str | None,
+    fork_remote: str | None,
     explicit_base_ref: str | None,
+    fetch: bool,
     runner: CommandRunner,
 ) -> str:
-    """Resolve the git base ref safely. Never falls back silently to current HEAD."""
+    """Resolve the git base ref safely, fetching it from upstream first.
+
+    Never falls back silently to HEAD, to a stale tracking ref, or to the user's fork.
+    """
     if explicit_base_ref:
         verify = runner(["git", "rev-parse", "--verify", explicit_base_ref], repo_path, 15.0)
         if verify.returncode != 0:
@@ -78,8 +87,36 @@ def _resolve_base_ref(
     # Candidate remote names in priority order: detected upstream_remote, upstream, origin
     remote_candidates: list[str] = []
     for candidate in (upstream_remote, "upstream", "origin"):
-        if candidate and candidate not in remote_candidates:
+        if candidate and candidate != fork_remote and candidate not in remote_candidates:
             remote_candidates.append(candidate)
+
+    if fetch:
+        listed = runner(["git", "remote"], repo_path, 15.0)
+        existing = listed.stdout.split() if listed.returncode == 0 else []
+        remote = next((r for r in remote_candidates if r in existing), None)
+        if remote is None:
+            raise StateError(
+                f"No upstream remote found in {repo_path}; add one with "
+                "'git remote add upstream <url>', or pass --no-fetch to use local refs."
+            )
+        res = runner(
+            [
+                "git",
+                "fetch",
+                "--no-tags",
+                remote,
+                f"+refs/heads/{target_branch}:refs/remotes/{remote}/{target_branch}",
+            ],
+            repo_path,
+            FETCH_TIMEOUT_SEC,
+        )
+        if res.returncode != 0:
+            raise StateError(
+                f"Could not fetch {target_branch!r} from {remote!r} in {repo_path}: "
+                f"{res.stderr.strip() or res.stdout.strip()}. "
+                "Pass --no-fetch to build on the last fetched copy instead."
+            )
+        return f"{remote}/{target_branch}"
 
     for remote in remote_candidates:
         remote_ref = f"refs/remotes/{remote}/{target_branch}"
@@ -150,6 +187,7 @@ def scaffold_worktree(
     fork_owner: str | None = None,
     candidate: int | None = None,
     preflight_path: Path | None = None,
+    fetch: bool = True,
     force: bool = False,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
@@ -224,7 +262,9 @@ def scaffold_worktree(
         repo_path=repo_path,
         target_branch=target_branch,
         upstream_remote=remotes["upstream_remote"],
+        fork_remote=remotes["fork_remote"],
         explicit_base_ref=base_ref,
+        fetch=fetch,
         runner=runner,
     )
 
@@ -312,6 +352,12 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         default=None,
         help="Explicit preflight JSON file path (overrides default preflight.json).",
     )
+    p.add_argument(
+        "--no-fetch",
+        action="store_false",
+        dest="fetch",
+        help="Do not fetch first; build on the last fetched upstream branch (may be outdated).",
+    )
     p.add_argument("--fork-remote", default=None, help="Optional fork git remote name override.")
     p.add_argument("--fork-owner", default=None, help="Optional fork GitHub owner login override.")
     p.add_argument(
@@ -323,6 +369,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8_output()
     args = build_parser().parse_args(argv)
     try:
         payload = scaffold_worktree(
@@ -334,6 +381,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             fork_owner=args.fork_owner,
             candidate=args.candidate,
             preflight_path=args.preflight,
+            fetch=args.fetch,
             force=args.force,
         )
     except (PipelineError, ValueError, OSError) as exc:

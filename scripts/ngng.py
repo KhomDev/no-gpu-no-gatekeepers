@@ -19,6 +19,7 @@ import importlib
 import shutil
 import sys
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -28,11 +29,13 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from _common import (
     DEFAULT_STATE_DIR,
+    MAX_PARALLEL,
     CommandRunner,
     PipelineError,
     ensure_state_dir,
     run_cmd,
     sanitize_slug,
+    use_utf8_output,
     write_json_atomic,
 )
 
@@ -42,6 +45,9 @@ stage03 = importlib.import_module("03_preflight_policy")
 stage04 = importlib.import_module("04_scaffold_worktree")
 stage05 = importlib.import_module("05_verify_patch")
 stage06 = importlib.import_module("06_render_pr_bundle")
+
+
+MAX_CHECKS_PER_GO = 4
 
 
 def run_scout(
@@ -57,16 +63,20 @@ def run_scout(
 ) -> dict[str, Any]:
     """Chain Stage 1 (sync) -> Stage 2 (mine) -> Stage 3 (preflight) for top N candidates.
 
-    Clears any stale preflight.json before starting so an old GO verdict can never
-    survive an empty or failing scout run. Writes each candidate's preflight to
-    .ngng-state/preflight_<slug>_<issue>.json, writes .ngng-state/scout_summary.json,
+    Walks down the ranking until `top` candidates are GO (or MAX_CHECKS_PER_GO * top have
+    been checked), then numbers the results GO-first so #1 is always the promoted pick.
+
+    Clears any stale preflight.json and scout_summary.json before starting so an old GO can
+    never survive an empty or failing run, including through scaffold --candidate.
+
+    Writes each candidate's preflight to .ngng-state/preflight_<slug>_<issue>.json, writes
+    .ngng-state/scout_summary.json,
     and promotes ONLY the highest-ranked GO candidate to .ngng-state/preflight.json
     (or the #1 non-GO candidate if none are GO so scaffold safely refuses).
     """
     ensure_state_dir(state_dir)
-    stale_preflight = state_dir / "preflight.json"
-    if stale_preflight.exists():
-        stale_preflight.unlink()
+    for stale_name in ("preflight.json", "scout_summary.json"):
+        (state_dir / stale_name).unlink(missing_ok=True)
 
     if runner is run_cmd and shutil.which("gh") is None:
         raise PipelineError(
@@ -95,10 +105,9 @@ def run_scout(
             f"(first error on {first_err.get('repo')}: {first_err.get('error')})."
         )
 
-    preflight_records: list[dict[str, Any]] = []
-    full_preflights: list[dict[str, Any]] = []
     policy_cache: dict[str, Any] = {}
-    for idx, cand in enumerate(candidates_payload["candidates"][: max(0, top)], start=1):
+
+    def check(cand: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         safe_repo = sanitize_slug(str(cand["repo"]).replace("/", "-"), max_len=40)
         issue_num = int(cand["number"])
         per_cand_path = state_dir / f"preflight_{safe_repo}_{issue_num}.json"
@@ -112,23 +121,31 @@ def run_scout(
             policy_cache=policy_cache,
             runner=runner,
         )
-        full_preflights.append(pf)
-        preflight_records.append(
-            {
-                "index": idx,
-                "repo": pf["repo"],
-                "issue": pf["issue"]["number"],
-                "title": pf["issue"]["title"],
-                "score": cand["score"],
-                "verdict": pf["verdict"],
-                "reasons": pf["reasons"],
-                "preflight_file": per_cand_path.name,
-            }
-        )
+        record = {
+            "repo": pf["repo"],
+            "issue": pf["issue"]["number"],
+            "title": pf["issue"]["title"],
+            "score": cand["score"],
+            "verdict": pf["verdict"],
+            "reasons": pf["reasons"],
+            "preflight_file": per_cand_path.name,
+        }
+        return pf, record
 
-    selected: dict[str, Any] | None = None
-    if full_preflights:
-        selected = next((pf for pf in full_preflights if pf["verdict"] == "GO"), full_preflights[0])
+    queue = candidates_payload["candidates"][: max(0, top) * MAX_CHECKS_PER_GO]
+    checked: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+        while len(checked) < len(queue):
+            missing = top - sum(1 for pf, _ in checked if pf["verdict"] == "GO")
+            if missing <= 0:
+                break
+            checked.extend(pool.map(check, queue[len(checked) : len(checked) + missing]))
+
+    checked.sort(key=lambda item: item[0]["verdict"] != "GO")  # stable: keeps rank order
+    preflight_records = [{"index": i, **rec} for i, (_, rec) in enumerate(checked, start=1)]
+
+    selected: dict[str, Any] | None = checked[0][0] if checked else None
+    if selected is not None:
         clean_selected = {
             k: v
             for k, v in selected.items()
@@ -189,13 +206,14 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--pull", action="store_true")
     ps.add_argument("--limit", type=int, default=20)
     ps.add_argument("--max-per-repo", type=int, default=1)
-    ps.add_argument("--top", type=int, default=3)
+    ps.add_argument("--top", type=int, default=3, help="GO candidates to look for (default: 3).")
     ps.add_argument("--repo", action="append", dest="repos")
 
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8_output()
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -237,6 +255,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"  #{item['index']} {item['repo']}#{item['issue']} "
                 f"(score={item['score']}) -> {item['verdict']}: {item['title']}"
             )
+            for reason in item["reasons"]:
+                print(f"      {reason}")
         return 0
 
     parser.error(f"Unknown command: {args.command}")

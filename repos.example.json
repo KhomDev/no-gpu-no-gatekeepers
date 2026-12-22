@@ -11,7 +11,7 @@
       "dco_required": false,
       "cla_required": false,
       "review_policy": "no_unsolicited_agent_reviews",
-      "policy_note": "Bans trivial/drive-by PRs (1 open PR limit for new contributors), bans unsolicited third-party PR reviews (bannable), requires preserving Requirements + AI usage disclosure in PR template.",
+      "policy_note": "Bans trivial/drive-by PRs (1 open PR limit for new contributors), bans unsolicited third-party PR reviews (bannable), requires preserving Requirements + AI usage disclosure in PR template. Fully autonomous agents must not contribute; use Assisted-by:, never Co-authored-by:.",
       "gpu_ci_note": "CUDA, ROCm, Metal, Vulkan, and SYCL CI jobs not run locally (CPU-only host)."
     },
     {
@@ -24,7 +24,7 @@
       "dco_required": true,
       "cla_required": false,
       "review_policy": "open",
-      "policy_note": "Requires DCO sign-off (git commit -s / Signed-off-by:) per docs/contributing/README.md.",
+      "policy_note": "Requires DCO sign-off (git commit -s / Signed-off-by:) per docs/contributing/README.md. Pure-agent PRs are not allowed; agents must run the /pr-checklist skill before opening a PR.",
       "gpu_ci_note": "Buildkite CUDA/ROCm GPU test suites not run locally (CPU-only host)."
     },
     {

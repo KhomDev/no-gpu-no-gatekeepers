@@ -24,6 +24,10 @@ from typing import Any
 
 SCHEMA_VERSION = "1.0"
 DEFAULT_STATE_DIR = ".ngng-state"
+# Concurrent git/gh calls: enough to hide network latency, few enough to stay under rate limits.
+MAX_PARALLEL = 5
+# The leak scanner parses this output, so user settings must not colour or rewrite it.
+GIT_PLAIN_DIFF = ("git", "diff", "--no-color", "--no-ext-diff", "--no-textconv")
 
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
@@ -99,11 +103,20 @@ _LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "msys_user_path",
-        re.compile(r'(?i)(?<![A-Za-z0-9_])/[a-z]/Users/[^/\s"\'\x60<>|]+'),
+        re.compile(
+            r'(?i)(?<![A-Za-z0-9_])(?:/mnt|/cygdrive)?/[a-z]/Users/[^/\s"\'\x60<>|]+'
+        ),
     ),
-    ("macos_user_path", re.compile(r"(?<![A-Za-z0-9_])/Users/[A-Za-z0-9._-]+(?:/|$|\s)")),
-    ("linux_user_path", re.compile(r"(?<![A-Za-z0-9_])/home/[A-Za-z0-9._-]+(?:/|$|\s)")),
+    ("macos_user_path", re.compile(r"(?<![A-Za-z0-9_])/Users/[A-Za-z0-9._-]+(?![A-Za-z0-9._-])")),
+    ("linux_user_path", re.compile(r"(?<![A-Za-z0-9_])/home/[A-Za-z0-9._-]+(?![A-Za-z0-9._-])")),
 )
+
+
+def use_utf8_output() -> None:
+    """Print UTF-8 even when piped: Windows would otherwise crash on an emoji in an issue title."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def utc_now_iso() -> str:
@@ -150,6 +163,9 @@ def run_cmd(
     popen_kwargs: dict[str, Any] = {
         "cwd": str(cwd) if cwd is not None else None,
         "shell": False,
+        "stdin": subprocess.DEVNULL,
+        # Never block on a credential prompt or popup: fail so the caller can report it.
+        "env": {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "text": True,
@@ -238,7 +254,8 @@ def sanitize_title(title: str, max_len: int = 100) -> str:
     """Sanitize a PR/issue title so it cannot inject flags into Windows PowerShell 5.1 native calls.
 
     Replaces ASCII and typographic double quotes with ASCII single quotes, strips
-    control characters and newlines, collapses runs of whitespace, and trims to max_len.
+    control characters and newlines, collapses runs of whitespace, trims to max_len, and
+    drops trailing backslashes (which would escape the closing quote of a native argument).
     """
     cleaned = _sanitize_shell_arg_text(title)
     cleaned = cleaned.replace('"', "'")
@@ -247,7 +264,7 @@ def sanitize_title(title: str, max_len: int = 100) -> str:
     for ch in POWERSHELL_TYPOGRAPHIC_QUOTES:
         cleaned = cleaned.replace(ch, "'")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned[:max_len].strip()
+    return cleaned[:max_len].rstrip("\\ ").strip()
 
 
 def quote_posix(value: str) -> str:
@@ -304,12 +321,38 @@ def detect_gh_user(runner: CommandRunner = run_cmd) -> str | None:
     return None
 
 
+def _upstream_owner_set(upstream_slug: str, upstream_aliases: Sequence[str] = ()) -> set[str]:
+    owners = {validate_repo_slug(upstream_slug).split("/", 1)[0].lower()}
+    for alias in upstream_aliases:
+        try:
+            owners.add(validate_repo_slug(alias).split("/", 1)[0].lower())
+        except (TypeError, ValueError):
+            continue
+    return owners
+
+
+def is_upstream_remote(
+    repo_path: Path,
+    remote: str,
+    upstream_slug: str,
+    upstream_aliases: Sequence[str] = (),
+    runner: CommandRunner = run_cmd,
+) -> bool:
+    """Return True when pushing to `remote` would write to the upstream repository."""
+    res = runner(["git", "remote", "get-url", "--push", remote], repo_path, 15.0)
+    parsed = parse_github_remote_url(res.stdout) if res.returncode == 0 else None
+    return parsed is not None and parsed[0].lower() in _upstream_owner_set(
+        upstream_slug, upstream_aliases
+    )
+
+
 def detect_fork_remote(
     repo_path: Path,
     upstream_slug: str,
     upstream_aliases: Sequence[str] = (),
     expected_fork_owner: str | None = None,
     runner: CommandRunner = run_cmd,
+    user_lookup: Callable[[], str | None] | None = None,
 ) -> dict[str, str | None]:
     """Inspect git remotes to distinguish upstream (and its aliases) from the user's fork remote.
 
@@ -317,15 +360,9 @@ def detect_fork_remote(
     is the user's fork. When authenticated user / expected_fork_owner is known, a
     remote is accepted as a fork only if its owner matches that user. When offline
     (owner unknown), only an explicit remote named 'fork' is accepted — never 'origin'.
+    Pass user_lookup to share one cached login lookup across many repositories.
     """
-    upstream_owner, _ = validate_repo_slug(upstream_slug).split("/", 1)
-    upstream_owners = {upstream_owner.lower()}
-    for alias in upstream_aliases:
-        try:
-            alias_owner, _ = validate_repo_slug(alias).split("/", 1)
-            upstream_owners.add(alias_owner.lower())
-        except (TypeError, ValueError):
-            continue
+    upstream_owners = _upstream_owner_set(upstream_slug, upstream_aliases)
 
     res = runner(["git", "remote", "-v"], repo_path, 15.0)
     if res.returncode != 0:
@@ -357,7 +394,9 @@ def detect_fork_remote(
     fork_remote: str | None = None
     fork_owner: str | None = None
     if non_upstream:
-        verified_user = expected_fork_owner or detect_gh_user(runner=runner)
+        verified_user = expected_fork_owner or (
+            user_lookup() if user_lookup is not None else detect_gh_user(runner=runner)
+        )
         if verified_user:
             matching = [
                 (n, o) for n, o in non_upstream if o.lower() == verified_user.lower()
@@ -585,24 +624,30 @@ def scan_text_for_leaks(text: str) -> list[SecretFinding]:
 
 
 def scan_diff_for_leaks(diff_text: str) -> list[SecretFinding]:
-    """Scan ONLY added lines ('+', excluding '+++ ') in a unified git diff.
+    """Scan ONLY added lines in a unified git diff, so REMOVING a leaked path is allowed.
 
-    Allows diffs that REMOVE pre-existing hardcoded local paths or tokens.
+    File headers are recognised by position (between 'diff --git' and the first '@@'),
+    never by a '+++ ' prefix alone: an added line whose content starts with '++ ' looks
+    identical to a header.
     """
     if not diff_text:
         return []
     findings: list[SecretFinding] = []
-    for line_no, line in enumerate(diff_text.splitlines(), start=1):
-        if not line.startswith("+") or line.startswith("+++ "):
+    in_header = False
+    is_git_diff = False
+    for line_no, line in enumerate(diff_text.split("\n"), start=1):
+        if line.startswith("diff --git "):
+            in_header = is_git_diff = True
             continue
-        added_content = line[1:]
-        for kind, pattern in _LEAK_PATTERNS:
-            for match in pattern.finditer(added_content):
-                findings.append(
-                    SecretFinding(
-                        kind=kind,
-                        line_number=line_no,
-                        redacted_match=_redact_match(match.group(0)),
-                    )
-                )
+        if line.startswith("@@ "):
+            in_header = False
+            continue
+        if in_header or not line.startswith("+"):
+            continue
+        if not is_git_diff and line.startswith("+++ "):
+            continue
+        findings.extend(
+            SecretFinding(kind=f.kind, line_number=line_no, redacted_match=f.redacted_match)
+            for f in scan_text_for_leaks(line[1:])
+        )
     return findings

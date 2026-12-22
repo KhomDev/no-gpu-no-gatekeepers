@@ -15,10 +15,10 @@ This repository packages a disciplined **3-lane CPU-only contributor workflow** 
 ```bash
 cp repos.example.json repos.json
 
-# Lane 1 shortcut: sync -> mine (-linked:pr, merge-likelihood ranked) -> preflight top 3
+# Lane 1 shortcut: sync -> mine (-linked:pr, merge-likelihood ranked) -> preflight until 3 are GO
 python scripts/ngng.py scout --manifest repos.json --repos-root .. --top 3
 
-# Scaffold isolated external git worktree (only when verdict is GO)
+# Fetch upstream and scaffold an isolated external git worktree (only when verdict is GO)
 python scripts/ngng.py scaffold --candidate 1 --prefix fix  # pick #1, #2, or #3 from scout
 
 # Implement failing test + minimal fix in the worktree, commit (use git commit -s for DCO repos like vllm)
@@ -36,9 +36,10 @@ Candidates are ranked 0–100 by **likelihood of merging**: (1) no linked/compet
 
 Repo-specific `CONTRIBUTING.md` / `AGENTS.md` rules always override generic lanes:
 - `open-webui/open-webui`: targets `dev` (PRs to `main` are closed); maintainer request required (`COMMENT_FIRST`); preserve CLA section.
-- `vllm-project/vllm`: DCO required (`git commit -s` / `Signed-off-by:`), verified by Stage 5 & Stage 6.
-- `ggml-org/llama.cpp`: targets `master`; bans trivial/one-off PRs and **unsolicited third-party PR reviews**; preserves `Requirements` + AI usage disclosure.
+- `vllm-project/vllm`: DCO required (`git commit -s` / `Signed-off-by:`), verified by Stage 5 & Stage 6; pure-agent PRs are not allowed, and agents must run its `/pr-checklist` skill first.
+- `ggml-org/llama.cpp`: targets `master`; bans trivial/one-off PRs and **unsolicited third-party PR reviews**; preserves `Requirements` + AI usage disclosure; fully autonomous agents must not contribute.
 - `huggingface/transformers`: restricts PRs to `contributions-welcome`/maintainer request and asks not to post long agent-written reviews on others' PRs.
+- `OpenHands/OpenHands`: the linked issue must carry `ready-for-dev`; preserves the `HUMAN:` section.
 
 ---
 
@@ -55,7 +56,7 @@ ruff check scripts tests
 
 - **Reproduce first, minimal diff second:** `--lane 1` enforces <=5 files / <=250 lines; `--lane 2` enforces <=2 files / <=50 lines.
 - **Strictly CPU-verified, tamper-checked:** Stage 5 requires >=1 `--cmd`, clean working tree, and `HEAD != base_sha`; Stage 6 re-verifies `HEAD` and diff before writing `pr_body.md`.
-- **Human-in-the-loop always:** Scripts never run `git push`, `gh pr create`, or `gh issue comment` automatically, and never emit upstream `origin` push commands.
+- **Human-in-the-loop always:** Scripts never run `git push`, `gh pr create`, or `gh issue comment` automatically, and refuse to print a push command that targets upstream.
 
 ## License
 

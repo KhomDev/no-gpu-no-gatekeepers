@@ -184,7 +184,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             s3 = stage03.preflight_policy(state_dir, runner=runner)
             self.assertEqual(s3["verdict"], "GO")
 
-            s4 = stage04.scaffold_worktree(state_dir, worktree_root=wt_root, runner=runner)
+            s4 = stage04.scaffold_worktree(state_dir, worktree_root=wt_root, fetch=False, runner=runner)
             wt_path = Path(s4["worktree_path"])
             try:
                 (wt_path / "parser.py").write_text(
@@ -379,7 +379,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             self.assertEqual(pf_owui["policy"]["target_branch"], "dev")
             self.assertNotIn("reproduced", (pf_owui["maintainer_comment_draft"] or "").lower())
             with self.assertRaises(_common.PolicyGateError):
-                stage04.scaffold_worktree(state_dir, worktree_root=root / "wt1", runner=runner_ok)
+                stage04.scaffold_worktree(state_dir, worktree_root=root / "wt1", fetch=False, runner=runner_ok)
 
             # Bug 5: --skip-gh on normal repo emits UNVERIFIED (NEVER GO)
             pf_skip_gh = stage03.preflight_policy(
@@ -392,7 +392,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             )
             self.assertEqual(pf_skip_gh["verdict"], "UNVERIFIED")
             with self.assertRaises(_common.PolicyGateError):
-                stage04.scaffold_worktree(state_dir, worktree_root=root / "wt2", runner=runner_ok)
+                stage04.scaffold_worktree(state_dir, worktree_root=root / "wt2", fetch=False, runner=runner_ok)
 
             # Bug 5: failed gh call emits UNVERIFIED (NEVER GO)
             runner_fail_gh = _make_hybrid_runner({}, {}, fail_gh_prs=True)
@@ -405,7 +405,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             )
             self.assertEqual(pf_fail_gh["verdict"], "UNVERIFIED")
             with self.assertRaises(_common.PolicyGateError):
-                stage04.scaffold_worktree(state_dir, worktree_root=root / "wt3", runner=runner_ok)
+                stage04.scaffold_worktree(state_dir, worktree_root=root / "wt3", fetch=False, runner=runner_ok)
 
     def test_vllm_dco_check_and_missing_fork_warning(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -455,7 +455,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             self.assertEqual(pf["verdict"], "GO")
             self.assertTrue(pf["policy"]["dco_required"])
 
-            s4 = stage04.scaffold_worktree(state_dir, worktree_root=wt_root, runner=runner)
+            s4 = stage04.scaffold_worktree(state_dir, worktree_root=wt_root, fetch=False, runner=runner)
             wt_path = Path(s4["worktree_path"])
             try:
                 (wt_path / "parser.py").write_text(

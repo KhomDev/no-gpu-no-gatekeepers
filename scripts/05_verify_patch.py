@@ -30,6 +30,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from _common import (
     DEFAULT_STATE_DIR,
+    GIT_PLAIN_DIFF,
     CommandRunner,
     PipelineError,
     StateError,
@@ -38,6 +39,7 @@ from _common import (
     run_cmd,
     scan_diff_for_leaks,
     split_command,
+    use_utf8_output,
     write_json_atomic,
 )
 
@@ -47,7 +49,7 @@ LANE_DEFAULTS: dict[int, tuple[int, int]] = {
     1: (5, 250),  # Issue Lane: max 5 files, 250 lines
     2: (2, 50),   # Discovery Lane: max 2 files, 50 lines
 }
-SIGNED_OFF_RE = re.compile(r"(?im)^signed-off-by:\s+\S.+\s+<[^>\s]+@[^>\s]+>\s*$")
+SIGNED_OFF_RE = re.compile(r"(?im)^signed-off-by:[ \t]+[^\s<][^\n<]*?[ \t]<[^>\s]+@[^>\s]+>\s*$")
 
 
 def parse_numstat(numstat_output: str) -> dict[str, Any]:
@@ -226,7 +228,7 @@ def verify_patch(
     if diff_stats["binary_files"] and not allow_binary:
         failures.append(f"Binary files detected in diff: {', '.join(diff_stats['binary_files'])}")
 
-    diff_res = runner(["git", "diff", diff_range], worktree_path, 30.0)
+    diff_res = runner([*GIT_PLAIN_DIFF, diff_range], worktree_path, 30.0)
     if diff_res.returncode != 0:
         raise StateError(f"git diff failed: {diff_res.stderr.strip()}")
     leaks = scan_diff_for_leaks(diff_res.stdout)
@@ -340,6 +342,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8_output()
     args = build_parser().parse_args(argv)
     try:
         payload = verify_patch(

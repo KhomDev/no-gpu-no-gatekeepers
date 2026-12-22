@@ -20,6 +20,7 @@ import json
 import re
 import sys
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -29,11 +30,13 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from _common import (
     DEFAULT_STATE_DIR,
+    MAX_PARALLEL,
     CommandRunner,
     PipelineError,
     ensure_state_dir,
     read_json_state,
     run_cmd,
+    use_utf8_output,
     validate_repo_slug,
     write_json_atomic,
 )
@@ -62,6 +65,8 @@ GPU_KEYWORD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("metal", r"\bmetal\b"),
         ("mps", r"\bmps\b"),
         ("vulkan", r"\bvulkan\b"),
+        ("sycl", r"\bsycl\b"),
+        ("cann", r"\bcann\b"),
         ("tensorrt", r"\btensorrt\b"),
         ("vram", r"\bvram\b"),
         ("h100", r"\bh100\b"),
@@ -86,27 +91,19 @@ GPU_KEYWORD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     )
 )
 
-CPU_EXPLICIT_OVERRIDE_KEYWORDS: tuple[str, ...] = (
-    "cpu-only",
-    "cpu only",
-    "cpu fallback",
-    "without gpu",
-    "no gpu",
-    "without cuda",
-    "no cuda",
-    "cuda not available",
-    "cuda is not available",
-    "torch.cuda.is_available() == false",
-    "running on cpu",
-    "non-gpu",
+# Phrases that mean "this reproduces without a GPU", wherever they appear.
+CPU_EXPLICIT_OVERRIDE_RE = re.compile(
+    r"\bcpu[- ](?:only|fallback|specific)\b|\bnon-gpu\b|\brunning\s+on\s+cpu\b|"
+    r"\b(?:without|no)\s+cuda\b|\bwithout\s+(?:a\s+)?gpu\b|"
+    # "no GPU memory left" is a GPU out-of-memory report, not a CPU-only one
+    r"\bno\s+gpu\b(?!\s+(?:memory|mem|vram|ram|blocks?|cache|kv)\b)|"
+    r"\bcuda\s+(?:is\s+)?not\s+available\b|"
+    r"torch\.cuda\.is_available\(\)\s*==\s*false",
+    re.IGNORECASE,
 )
+CPU_TITLE_TAG_RE = re.compile(r"\[cpu\]", re.IGNORECASE)
 
 CPU_SIGNAL_KEYWORDS: tuple[str, ...] = (
-    "cpu-only",
-    "cpu only",
-    "cpu fallback",
-    "without gpu",
-    "no gpu",
     "gguf",
     "parser",
     "cli",
@@ -229,18 +226,25 @@ def classify_gpu_only(
 
     Strips issue-template boilerplate (environment blocks, HTML comments, checklists)
     before scanning for GPU or CPU signals.
+
+    Decision order: an explicit CPU marker ('[CPU]' title tag, 'cpu-only', 'without gpu')
+    always keeps the issue; a GPU term in the title or labels, or two in the body, drops it;
+    a single GPU term in passing is dropped only when fewer than two CPU signals back it up.
     """
     cleaned_body = strip_issue_template_boilerplate(body)
     haystack = f"{title}\n{cleaned_body}\n{' '.join(labels)}".lower()
     gpu_hits = [label for label, pat in GPU_KEYWORD_PATTERNS if pat.search(haystack)]
     cpu_hits = [kw for kw in CPU_SIGNAL_KEYWORDS if kw in haystack]
-    explicit_cpu = any(kw in haystack for kw in CPU_EXPLICIT_OVERRIDE_KEYWORDS)
-
-    if not gpu_hits:
-        return False, gpu_hits, cpu_hits
+    explicit_cpu = CPU_TITLE_TAG_RE.search(title) or CPU_EXPLICIT_OVERRIDE_RE.search(haystack)
     if explicit_cpu:
+        cpu_hits.insert(0, explicit_cpu.group(0).lower())
+    if explicit_cpu or not gpu_hits:
         return False, gpu_hits, cpu_hits
-    return True, gpu_hits, cpu_hits
+
+    headline = f"{title}\n{' '.join(labels)}"
+    in_headline = any(pat.search(headline) for _, pat in GPU_KEYWORD_PATTERNS)
+    is_gpu = in_headline or len(gpu_hits) >= 2 or len(cpu_hits) < 2
+    return is_gpu, gpu_hits, cpu_hits
 
 
 def find_competing_prs(issue_number: int, open_prs: Sequence[dict[str, Any]]) -> list[int]:
@@ -381,14 +385,14 @@ def mine_cpu_issues(
     filtered_out: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
 
-    for repo in repos_state["repos"]:
-        slug = validate_repo_slug(repo["slug"])
-        if allowed is not None and slug not in allowed:
-            continue
-        priority = int(repo["priority"])
-        outside_policy = str(repo.get("outside_prs_policy", "open"))
+    selected_repos = [
+        (validate_repo_slug(repo["slug"]), repo)
+        for repo in repos_state["repos"]
+        if allowed is None or validate_repo_slug(repo["slug"]) in allowed
+    ]
 
-        issues, issue_err = _fetch_gh_json(
+    def fetch_issues(slug: str) -> tuple[list[dict[str, Any]], str | None]:
+        return _fetch_gh_json(
             [
                 "gh",
                 "issue",
@@ -406,6 +410,13 @@ def mine_cpu_issues(
             ],
             runner=runner,
         )
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+        fetched = list(pool.map(fetch_issues, [slug for slug, _ in selected_repos]))
+
+    for (slug, repo), (issues, issue_err) in zip(selected_repos, fetched):
+        priority = int(repo["priority"])
+        outside_policy = str(repo.get("outside_prs_policy", "open"))
         if issue_err:
             errors.append({"repo": slug, "stage": "issues", "error": issue_err})
             continue
@@ -541,6 +552,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8_output()
     args = build_parser().parse_args(argv)
     try:
         payload = mine_cpu_issues(
@@ -558,7 +570,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{s['filtered_count']} filtered out, {s['error_count']} errors "
         f"-> {args.state_dir / 'candidates.json'}"
     )
-    return 0
+    for err in payload["errors"]:
+        print(f"[stage 2: mine] WARNING: {err['repo']}: {err['error']}", file=sys.stderr)
+    # Partial results are usable; every queried repo failing is not.
+    return 1 if payload["errors"] and not payload["candidates"] else 0
 
 
 if __name__ == "__main__":

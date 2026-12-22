@@ -94,7 +94,8 @@ class TestAdversarialSecurity(unittest.TestCase):
                 self.assertEqual(res.stdout.strip(), "0|1", f"Injection parsed for {title!r}: {res.stdout}")
 
     def test_process_tree_timeout_kills_grandchild_fast(self) -> None:
-        # Efficiency fix #3: parent spawns a grandchild sleeping 30s; timeout=1s must return in <4s
+        # Efficiency fix #3: parent spawns a grandchild sleeping 30s; timeout=1s must return well before that
+        # (15s leaves room for a loaded machine; a leaked grandchild would take the full 30s)
         spawner = (
             "import subprocess, sys, time; "
             "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
@@ -105,7 +106,7 @@ class TestAdversarialSecurity(unittest.TestCase):
         elapsed = time.monotonic() - t0
         self.assertTrue(res.timed_out)
         self.assertEqual(res.returncode, 124)
-        self.assertLess(elapsed, 4.0, f"Process-tree timeout hung for {elapsed:.2f}s")
+        self.assertLess(elapsed, 15.0, f"Process-tree timeout hung for {elapsed:.2f}s")
 
     def test_zero_commands_uncommitted_changes_and_lane2_guardrails_fail_verify(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

@@ -24,11 +24,13 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from _common import (
     DEFAULT_STATE_DIR,
+    GIT_PLAIN_DIFF,
     CommandRunner,
     PipelineError,
     PolicyGateError,
     detect_fork_remote,
     ensure_state_dir,
+    is_upstream_remote,
     quote_posix,
     quote_powershell,
     quote_powershell_native,
@@ -37,6 +39,7 @@ from _common import (
     sanitize_title,
     scan_diff_for_leaks,
     scan_text_for_leaks,
+    use_utf8_output,
     write_text_atomic,
 )
 
@@ -259,7 +262,7 @@ def _reverify_worktree_state(
             f"({verified_head[:12]}); re-run verify after committing."
         )
 
-    diff_res = runner(["git", "diff", f"{base_sha}..HEAD"], worktree_path, 30.0)
+    diff_res = runner([*GIT_PLAIN_DIFF, f"{base_sha}..HEAD"], worktree_path, 30.0)
     if diff_res.returncode != 0:
         raise PolicyGateError(f"git diff failed at bundle time: {diff_res.stderr.strip()}")
     if not diff_res.stdout.strip():
@@ -382,6 +385,18 @@ def render_pr_bundle(
     resolved_fork_remote = fork_remote or session.get("fork_remote") or remotes["fork_remote"]
     resolved_fork_owner = fork_owner or session.get("fork_owner") or remotes["fork_owner"]
 
+    if resolved_fork_remote and is_upstream_remote(
+        Path(worktree_path),
+        str(resolved_fork_remote),
+        repo_slug,
+        upstream_aliases=session.get("upstream_aliases") or (),
+        runner=runner,
+    ):
+        raise PolicyGateError(
+            f"Remote {resolved_fork_remote!r} points at upstream {repo_slug}, not your fork; "
+            "refusing to print a push command for it."
+        )
+
     fork_missing = not (resolved_fork_remote and resolved_fork_owner)
     if fork_missing:
         # gh rejects --remote when a positional <repo> argument is passed; run inside the clone dir
@@ -461,6 +476,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8_output()
     args = build_parser().parse_args(argv)
     try:
         result = render_pr_bundle(

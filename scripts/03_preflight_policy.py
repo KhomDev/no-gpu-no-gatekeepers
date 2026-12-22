@@ -28,6 +28,7 @@ from _common import (
     ensure_state_dir,
     read_json_state,
     run_cmd,
+    use_utf8_output,
     validate_repo_slug,
     write_json_atomic,
 )
@@ -62,6 +63,13 @@ NO_TRIVIAL_PRS_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)do\s+not\s+submit\s+trivial\s+fixes"),
     re.compile(r"(?i)limit\s+your\s+open\s+prs\s+to\s+1"),
 )
+PURE_AGENT_PRS_BANNED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)pure[\s-]+agent\s+prs?\s+are\s+not\s+allowed"),
+    re.compile(r"(?i)fully\s+autonomous\s+agent[^.\n]*(?:do\s+not\s+contribute|without\s+human)"),
+)
+PR_CHECKLIST_SKILL_RE = re.compile(
+    r"(?i)pr-checklist[^\n]*\bmandatory\s+for\s+agents|before\s+opening\s+a\s+pr\b[^\n]*pr-checklist"
+)
 TARGET_DEV_BRANCH_RE = re.compile(
     r"(?i)target(?:s|ing)?\s+(?:the\s+)?[\x60'\"]?dev[\x60'\"]?\s+branch"
 )
@@ -83,6 +91,10 @@ LABEL_GATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 # Lines about automated dependency cooldowns (e.g. Dependabot) are NOT human-PR maintainer gates
 _NON_HUMAN_PR_POLICY_RE = re.compile(r"(?i)\b(?:dependabot|cooldown|release-age)\b")
+
+
+# GitHub cannot search open PRs by file path, so --target-file reads the newest N PRs.
+DEFAULT_PR_SCAN_LIMIT = 100
 
 
 def _strip_non_human_pr_policy_paragraphs(text: str) -> str:
@@ -116,6 +128,8 @@ def detect_policy_signals(
     maintainer_approval = any(p.search(human_policy_text) for p in MAINTAINER_APPROVAL_PATTERNS)
     no_unsolicited_reviews = any(p.search(combined) for p in NO_UNSOLICITED_REVIEWS_PATTERNS)
     no_trivial_prs = any(p.search(combined) for p in NO_TRIVIAL_PRS_PATTERNS)
+    pure_agent_prs_banned = any(p.search(combined) for p in PURE_AGENT_PRS_BANNED_PATTERNS)
+    pr_checklist_required = bool(PR_CHECKLIST_SKILL_RE.search(combined))
     has_human_marker = bool(re.search(r"(?m)^\s*(?:#+\s*)?HUMAN\s*:", pr_template_text))
     has_agent_marker = bool(re.search(r"(?m)^\s*(?:#+\s*)?AGENT\s*:", pr_template_text))
     has_mandatory_sections = bool(PRESERVE_SECTION_RE.search(pr_template_text))
@@ -132,6 +146,8 @@ def detect_policy_signals(
         "required_issue_labels": required_issue_labels,
         "no_unsolicited_reviews": no_unsolicited_reviews,
         "no_trivial_prs": no_trivial_prs,
+        "pure_agent_prs_banned": pure_agent_prs_banned,
+        "pr_checklist_required": pr_checklist_required,
         "has_human_agent_markers": has_human_marker and has_agent_marker,
         "has_mandatory_template_sections": has_mandatory_sections,
         "target_branch": target_branch,
@@ -228,6 +244,8 @@ def _fetch_issue_meta(
         return None, f"Invalid JSON from gh issue view: {exc}"
     if not isinstance(parsed, dict):
         return None, "Unexpected non-object JSON from gh issue view."
+    if not isinstance(parsed.get("state"), str) or not parsed["state"].strip():
+        return None, "gh issue view returned no issue state."
     return parsed, None
 
 
@@ -249,8 +267,13 @@ def _fetch_open_prs(
     include_files: bool,
     runner: CommandRunner,
     pr_limit: int = 20,
-    file_overlap_limit: int = 50,
-) -> tuple[list[dict[str, Any]], str | None]:
+    file_overlap_limit: int = DEFAULT_PR_SCAN_LIMIT,
+) -> tuple[list[dict[str, Any]], str | None, bool]:
+    """Return (open PRs, error, truncated).
+
+    truncated is True when the repo has more open PRs than the file-overlap scan read.
+    """
+    truncated = False
     # 1. Targeted search for PRs referencing this issue number (fast path)
     search_fields = "number,title,body,url,files" if include_files else "number,title,body,url"
     res = runner(
@@ -274,13 +297,13 @@ def _fetch_open_prs(
     )
     if res.returncode != 0 or res.timed_out:
         msg = res.stderr.strip() or f"gh pr list exited with {res.returncode}"
-        return [], msg
+        return [], msg, False
     try:
         parsed = json.loads(res.stdout or "[]")
     except json.JSONDecodeError as exc:
-        return [], f"Invalid JSON from gh pr list: {exc}"
+        return [], f"Invalid JSON from gh pr list: {exc}", False
     if not isinstance(parsed, list):
-        return [], "Unexpected non-list JSON from gh pr list."
+        return [], "Unexpected non-list JSON from gh pr list.", False
 
     by_num: dict[int, dict[str, Any]] = {}
     for pr in parsed:
@@ -309,18 +332,19 @@ def _fetch_open_prs(
         )
         if res_files.returncode != 0 or res_files.timed_out:
             msg = res_files.stderr.strip() or f"gh pr list (files) exited with {res_files.returncode}"
-            return [], msg
+            return [], msg, False
         try:
             parsed_files = json.loads(res_files.stdout or "[]")
         except json.JSONDecodeError as exc:
-            return [], f"Invalid JSON from gh pr list (files): {exc}"
+            return [], f"Invalid JSON from gh pr list (files): {exc}", False
         if not isinstance(parsed_files, list):
-            return [], "Unexpected non-list JSON from gh pr list (files)."
+            return [], "Unexpected non-list JSON from gh pr list (files).", False
+        truncated = len(parsed_files) >= file_overlap_limit
         for pr in parsed_files:
             if isinstance(pr, dict) and isinstance(pr.get("number"), int):
                 by_num[pr["number"]] = pr
 
-    return list(by_num.values()), None
+    return list(by_num.values()), None, truncated
 
 
 def _find_overlapping_prs(
@@ -381,6 +405,7 @@ def preflight_policy(
     issue_labels: Sequence[str] = (),
     target_files: Sequence[str] = (),
     skip_gh: bool = False,
+    pr_scan_limit: int = DEFAULT_PR_SCAN_LIMIT,
     output_path: Path | None = None,
     policy_cache: dict[str, tuple[list[str], str, str | None, str, str]] | None = None,
     runner: CommandRunner = run_cmd,
@@ -462,7 +487,9 @@ def preflight_policy(
     gh_checked = not skip_gh
     gh_error: str | None = None
     open_prs: list[dict[str, Any]] = []
-    issue_state: str = "OPEN"
+    issue_state: str = "UNKNOWN"
+    labels_known = bool(issue_labels) or selected_candidate is not None
+    pr_scan_truncated = False
     issue_assignees: list[str] = []
     resolved_labels: list[str] = [lbl.strip().lower() for lbl in issue_labels if lbl.strip()]
     if selected_candidate and isinstance(selected_candidate.get("labels"), list):
@@ -473,10 +500,10 @@ def preflight_policy(
     if not skip_gh:
         issue_meta, issue_err = _fetch_issue_meta(repo_slug, issue_number, runner=runner)
         if issue_meta is not None:
-            issue_state = str(issue_meta.get("state") or "OPEN").strip().upper()
-            resolved_labels = list(
-                dict.fromkeys([*resolved_labels, *_extract_label_names(issue_meta.get("labels", []))])
-            )
+            issue_state = str(issue_meta["state"]).strip().upper()
+            # Live labels replace mined ones: a gate label may have been removed since.
+            resolved_labels = _extract_label_names(issue_meta.get("labels", []))
+            labels_known = True
             raw_assignees = issue_meta.get("assignees") or []
             if isinstance(raw_assignees, list):
                 for a in raw_assignees:
@@ -484,25 +511,23 @@ def preflight_policy(
                         issue_assignees.append(str(a["login"]))
                     elif isinstance(a, str) and a.strip():
                         issue_assignees.append(a.strip())
-        elif issue_err is not None:
-            # Do not silently ignore gh errors unless it's just missing in a pure pr-only mock;
-            # still run PR check so competing PRs are caught if possible.
-            pass
 
-        open_prs, gh_error = _fetch_open_prs(
+        open_prs, pr_err, pr_scan_truncated = _fetch_open_prs(
             repo_slug,
             issue_number=issue_number,
             include_files=bool(target_files),
             runner=runner,
+            file_overlap_limit=pr_scan_limit,
         )
-        if gh_error is not None:
-            gh_checked = False
+        # Either lookup failing means the live check is incomplete, so GO is off the table.
+        gh_error = "; ".join(err for err in (issue_err, pr_err) if err) or None
+        gh_checked = gh_error is None
 
     direct_refs, file_overlaps = _find_overlapping_prs(issue_number, target_files, open_prs)
 
     req_labels = signals["required_issue_labels"]
     has_required_label = bool(req_labels and (set(resolved_labels) & set(req_labels)))
-    missing_required_label = bool(req_labels and not has_required_label)
+    missing_required_label = bool(req_labels and labels_known and not has_required_label)
 
     # For label-gated repos (e.g. transformers with contributions-welcome), having the
     # required label satisfies the maintainer-approval gate.
@@ -513,7 +538,7 @@ def preflight_policy(
     reasons: list[str] = []
     maintainer_draft: str | None = None
 
-    if issue_state != "OPEN":
+    if issue_state not in ("OPEN", "UNKNOWN"):
         verdict = "SKIP"
         reasons.append(f"Issue #{issue_number} is not open (state={issue_state}).")
     elif issue_assignees:
@@ -555,11 +580,11 @@ def preflight_policy(
         verdict = "UNVERIFIED"
         if skip_gh:
             reasons.append(
-                "Competing open PR check not run (--skip-gh); cannot emit GO without live check."
+                "Live issue and competing PR checks not run (--skip-gh); cannot emit GO."
             )
         else:
             reasons.append(
-                f"Competing open PR check failed ({gh_error}); cannot emit GO."
+                f"Live issue/PR check failed ({gh_error}); cannot emit GO."
             )
     else:
         verdict = "GO"
@@ -579,6 +604,18 @@ def preflight_policy(
         reasons.append("Notice: Repository bans unsolicited third-party / agent PR reviews.")
     if signals["no_trivial_prs"]:
         reasons.append("Notice: Repository restricts trivial/one-off PRs (limit open PRs).")
+    if signals["pure_agent_prs_banned"]:
+        reasons.append(
+            "Notice: Repository bans pure-agent PRs; a human must understand, review and test "
+            "every changed line."
+        )
+    if signals["pr_checklist_required"]:
+        reasons.append("Notice: Agents must run the repository's pr-checklist skill before opening a PR.")
+    if pr_scan_truncated:
+        reasons.append(
+            f"Notice: File-overlap check read only the {pr_scan_limit} newest open PRs; "
+            "raise --pr-scan-limit or search the rest by hand."
+        )
     if signals["target_branch"] != "main":
         reasons.append(f"Notice: Target base branch is {signals['target_branch']!r}.")
 
@@ -609,6 +646,7 @@ def preflight_policy(
         "competing_prs": {
             "direct_issue_refs": direct_refs,
             "file_overlaps": file_overlaps,
+            "file_scan_truncated": pr_scan_truncated,
         },
         "maintainer_comment_draft": maintainer_draft,
     }
@@ -632,6 +670,12 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     p.add_argument("--issue", type=int, help="Target issue number (defaults to top candidate).")
     p.add_argument("--title", help="Optional issue title override.")
     p.add_argument(
+        "--pr-scan-limit",
+        type=positive_int,
+        default=DEFAULT_PR_SCAN_LIMIT,
+        help=f"Newest open PRs to read for --target-file overlap (default: {DEFAULT_PR_SCAN_LIMIT}).",
+    )
+    p.add_argument(
         "--issue-label",
         action="append",
         default=[],
@@ -653,7 +697,15 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     return p
 
 
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return number
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8_output()
     args = build_parser().parse_args(argv)
     try:
         payload = preflight_policy(
@@ -664,6 +716,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             issue_labels=args.issue_labels,
             target_files=args.target_files,
             skip_gh=args.skip_gh,
+            pr_scan_limit=args.pr_scan_limit,
         )
     except (PipelineError, ValueError, OSError) as exc:
         print(f"[stage 3: preflight] ERROR: {exc}", file=sys.stderr)
@@ -672,6 +725,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"[stage 3: preflight] {payload['repo']}#{payload['issue']['number']} "
         f"-> verdict={payload['verdict']} -> {args.state_dir / 'preflight.json'}"
     )
+    for reason in payload["reasons"]:
+        print(f"  - {reason}")
     return 0
 
 
