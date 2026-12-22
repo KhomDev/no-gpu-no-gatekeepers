@@ -75,4 +75,4 @@ Open-source maintainers are drowning in giant, untested, auto-generated PRs. Thi
 
 ## License
 
-[MIT](./LICENSE)
+[MITNC-1.0 (MIT + NO CLAUDE)](./LICENSE)
