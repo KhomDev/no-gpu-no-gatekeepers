@@ -1,7 +1,8 @@
-"""Stage 3: Inspect repo CONTRIBUTING.md, PR templates, CLA/DCO gates,
-maintainer-approval rules, and overlapping open PRs before writing code.
+"""Stage 3: Inspect repo CONTRIBUTING docs, AGENTS.md, PR templates, CLA/DCO gates,
+maintainer-approval rules, target branch rules, and overlapping open PRs before
+writing code.
 
-Emits deterministic verdict: GO | COMMENT_FIRST | SKIP
+Emits deterministic verdict: GO | COMMENT_FIRST | SKIP | UNVERIFIED
 Writes: <state_dir>/preflight.json (schema_type="preflight")
 """
 
@@ -41,6 +42,9 @@ DCO_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bDCO\b"),
 )
 MAINTAINER_APPROVAL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)do\s+not\s+open\s+a\s+(?:code\s+)?pull\s+request\s+unless\s+a\s+maintainer"),
+    re.compile(r"(?i)unless\s+a\s+maintainer\s+(?:has\s+)?explicitly\s+(?:asked|requested|approved)"),
+    re.compile(r"(?i)maintainer\s+has\s+not\s+asked\s+for\s+contributions"),
     re.compile(r"(?i)before\s+opening\s+a\s+pull\s+request"),
     re.compile(r"(?i)maintainer\s+approval"),
     re.compile(r"(?i)ask\s+(?:a\s+)?maintainer\s+(?:first|before)"),
@@ -49,26 +53,51 @@ MAINTAINER_APPROVAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)request\s+(?:approval|permission)\s+before\s+(?:submitting|opening)"),
     re.compile(r"(?i)discuss\s+(?:it\s+)?in\s+(?:an\s+)?issue\s+first"),
 )
+NO_UNSOLICITED_REVIEWS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)do\s+not\s+post\s+unsolicited\s+code\s+reviews"),
+    re.compile(r"(?i)post\s+long\s+agent-written\s+reviews\s+on\s+other\s+people"),
+)
+NO_TRIVIAL_PRS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)do\s+not\s+submit\s+trivial\s+fixes"),
+    re.compile(r"(?i)limit\s+your\s+open\s+prs\s+to\s+1"),
+)
+TARGET_DEV_BRANCH_RE = re.compile(
+    r"(?i)target(?:s|ing)?\s+(?:the\s+)?[\x60'\"]?dev[\x60'\"]?\s+branch"
+)
+PRESERVE_SECTION_RE = re.compile(
+    r"(?i)(?:do\s+not\s+delete\s+this\s+section|ai\s+usage\s+disclosure|do\s+not\s+delete\s+the\s+contributor\s+license\s+agreement)"
+)
 
 
 def detect_policy_signals(
     contributing_text: str,
     pr_template_text: str,
+    agents_text: str = "",
+    default_branch: str = "main",
 ) -> dict[str, Any]:
-    """Deterministically extract CLA, DCO, maintainer-gate, and template markers."""
-    combined = f"{contributing_text}\n{pr_template_text}"
+    """Deterministically extract CLA, DCO, maintainer-gate, target branch, and template markers."""
+    combined = f"{contributing_text}\n{agents_text}\n{pr_template_text}"
     cla_required = any(p.search(combined) for p in CLA_PATTERNS)
     dco_required = any(p.search(combined) for p in DCO_PATTERNS)
     maintainer_approval = any(p.search(combined) for p in MAINTAINER_APPROVAL_PATTERNS)
+    no_unsolicited_reviews = any(p.search(combined) for p in NO_UNSOLICITED_REVIEWS_PATTERNS)
+    no_trivial_prs = any(p.search(combined) for p in NO_TRIVIAL_PRS_PATTERNS)
     has_human_marker = bool(re.search(r"(?m)^\s*(?:#+\s*)?HUMAN\s*:", pr_template_text))
     has_agent_marker = bool(re.search(r"(?m)^\s*(?:#+\s*)?AGENT\s*:", pr_template_text))
+    has_mandatory_sections = bool(PRESERVE_SECTION_RE.search(pr_template_text))
+    target_branch = "dev" if TARGET_DEV_BRANCH_RE.search(combined) else default_branch
+
     return {
         "cla_required": cla_required,
         "dco_required": dco_required,
         "maintainer_approval_required": maintainer_approval,
+        "no_unsolicited_reviews": no_unsolicited_reviews,
+        "no_trivial_prs": no_trivial_prs,
         "has_human_agent_markers": has_human_marker and has_agent_marker,
         "has_human_marker": has_human_marker,
         "has_agent_marker": has_agent_marker,
+        "has_mandatory_template_sections": has_mandatory_sections,
+        "target_branch": target_branch,
     }
 
 
@@ -80,14 +109,32 @@ def _find_first_existing(repo_path: Path, relative_paths: Sequence[str]) -> Path
     return None
 
 
-def _read_local_policy_files(repo_path: Path | None) -> tuple[str | None, str, str | None, str]:
+def _read_local_policy_files(
+    repo_path: Path | None,
+) -> tuple[list[str], str, str | None, str, str]:
+    """Read contributing docs (including docs/contributing/README.md), AGENTS.md, and PR template."""
     if repo_path is None or not repo_path.is_dir():
-        return None, "", None, ""
-    contrib_path = _find_first_existing(
-        repo_path,
-        ("CONTRIBUTING.md", ".github/CONTRIBUTING.md", "docs/CONTRIBUTING.md"),
+        return [], "", None, "", ""
+
+    contrib_paths: list[str] = []
+    contrib_chunks: list[str] = []
+    for rel in (
+        "CONTRIBUTING.md",
+        ".github/CONTRIBUTING.md",
+        "docs/CONTRIBUTING.md",
+        "docs/contributing/README.md",
+        "docs/contributing/overview.md",
+    ):
+        cand = repo_path / rel
+        if cand.is_file():
+            contrib_paths.append(rel)
+            contrib_chunks.append(cand.read_text(encoding="utf-8", errors="replace"))
+    contrib_text = "\n\n".join(contrib_chunks)
+
+    agents_path = repo_path / "AGENTS.md"
+    agents_text = (
+        agents_path.read_text(encoding="utf-8", errors="replace") if agents_path.is_file() else ""
     )
-    contrib_text = contrib_path.read_text(encoding="utf-8", errors="replace") if contrib_path else ""
 
     template_path = _find_first_existing(
         repo_path,
@@ -108,14 +155,22 @@ def _read_local_policy_files(repo_path: Path | None) -> tuple[str | None, str, s
         template_path.read_text(encoding="utf-8", errors="replace") if template_path else ""
     )
     return (
-        str(contrib_path.relative_to(repo_path)) if contrib_path else None,
+        contrib_paths,
         contrib_text,
-        str(template_path.relative_to(repo_path)) if template_path else None,
+        str(template_path.relative_to(repo_path)).replace("\\", "/") if template_path else None,
         template_text,
+        agents_text,
     )
 
 
-def _fetch_open_prs(slug: str, runner: CommandRunner, pr_limit: int = 50) -> list[dict[str, Any]]:
+def _fetch_open_prs(
+    slug: str,
+    issue_number: int,
+    include_files: bool,
+    runner: CommandRunner,
+    pr_limit: int = 20,
+) -> tuple[list[dict[str, Any]], str | None]:
+    fields = "number,title,body,url,files" if include_files else "number,title,body,url"
     res = runner(
         [
             "gh",
@@ -125,21 +180,26 @@ def _fetch_open_prs(slug: str, runner: CommandRunner, pr_limit: int = 50) -> lis
             slug,
             "--state",
             "open",
+            "--search",
+            str(int(issue_number)),
             "--limit",
             str(pr_limit),
             "--json",
-            "number,title,body,url,files",
+            fields,
         ],
         None,
         45.0,
     )
-    if res.returncode != 0:
-        return []
+    if res.returncode != 0 or res.timed_out:
+        msg = res.stderr.strip() or f"gh pr list exited with {res.returncode}"
+        return [], msg
     try:
         parsed = json.loads(res.stdout or "[]")
-    except json.JSONDecodeError:
-        return []
-    return [p for p in parsed if isinstance(p, dict)] if isinstance(parsed, list) else []
+    except json.JSONDecodeError as exc:
+        return [], f"Invalid JSON from gh pr list: {exc}"
+    if not isinstance(parsed, list):
+        return [], "Unexpected non-list JSON from gh pr list."
+    return [p for p in parsed if isinstance(p, dict)], None
 
 
 def _find_overlapping_prs(
@@ -174,14 +234,21 @@ def _find_overlapping_prs(
     return sorted(set(direct_refs)), file_overlaps
 
 
-def build_maintainer_comment_draft(repo_slug: str, issue_number: int, issue_title: str) -> str:
-    """Create a concise, human-reviewable maintainer check comment (never auto-posted)."""
+def build_maintainer_comment_draft(
+    repo_slug: str,
+    issue_number: int,
+    issue_title: str,
+    target_branch: str = "main",
+) -> str:
+    """Create an honest, human-reviewable maintainer check comment (never auto-posted).
+
+    Makes zero unverified claims (no local reproduction has been run at preflight time).
+    """
     return (
-        f"Hi maintainers - I verified a minimal CPU-only reproduction for #{issue_number} "
-        f"({issue_title}) in {repo_slug}.\n\n"
-        "Before opening a PR, could you confirm whether you are accepting an external fix for "
-        "this issue and if you have any preferred approach or scope constraints? "
-        "If so, I can submit a minimal patch with a targeted unit test."
+        f"Hi maintainers - before putting together a PR for #{issue_number} ({issue_title}) "
+        f"in {repo_slug}, could you confirm whether this issue is open for an external fix "
+        f"and whether you have any preferred scope or target branch (e.g., {target_branch})?\n\n"
+        "I have not opened a PR yet and want to follow your contribution guidelines."
     )
 
 
@@ -192,9 +259,11 @@ def preflight_policy(
     issue_title: str | None = None,
     target_files: Sequence[str] = (),
     skip_gh: bool = False,
+    output_path: Path | None = None,
+    policy_cache: dict[str, tuple[list[str], str, str | None, str, str]] | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
-    """Run Stage 3 and write <state_dir>/preflight.json."""
+    """Run Stage 3 and write <state_dir>/preflight.json (or output_path)."""
     repos_state = read_json_state(
         state_dir / "repos.json",
         expected_schema_type="repos",
@@ -230,11 +299,50 @@ def preflight_policy(
 
     repo_entry = next((r for r in repos_state["repos"] if r["slug"] == repo_slug), None)
     repo_path = Path(repo_entry["local_path"]) if repo_entry and repo_entry.get("local_path") else None
+    manifest_default_branch = str(
+        (repo_entry or {}).get("default_branch") or "main"
+    )
 
-    contrib_rel, contrib_text, template_rel, template_text = _read_local_policy_files(repo_path)
-    signals = detect_policy_signals(contrib_text, template_text)
+    if policy_cache is not None and repo_slug in policy_cache:
+        contrib_paths, contrib_text, template_rel, template_text, agents_text = policy_cache[
+            repo_slug
+        ]
+    else:
+        policy_tuple = _read_local_policy_files(repo_path)
+        if policy_cache is not None:
+            policy_cache[repo_slug] = policy_tuple
+        contrib_paths, contrib_text, template_rel, template_text, agents_text = policy_tuple
+    signals = detect_policy_signals(
+        contrib_text,
+        template_text,
+        agents_text=agents_text,
+        default_branch=manifest_default_branch,
+    )
 
-    open_prs = [] if skip_gh else _fetch_open_prs(repo_slug, runner=runner)
+    # Union with manifest-level policy flags so known requirements are never missed
+    if repo_entry:
+        if repo_entry.get("dco_required"):
+            signals["dco_required"] = True
+        if repo_entry.get("cla_required"):
+            signals["cla_required"] = True
+        if repo_entry.get("outside_prs_policy") == "maintainer_approval":
+            signals["maintainer_approval_required"] = True
+        if repo_entry.get("review_policy") == "no_unsolicited_agent_reviews":
+            signals["no_unsolicited_reviews"] = True
+
+    gh_checked = not skip_gh
+    gh_error: str | None = None
+    open_prs: list[dict[str, Any]] = []
+    if not skip_gh:
+        open_prs, gh_error = _fetch_open_prs(
+            repo_slug,
+            issue_number=issue_number,
+            include_files=bool(target_files),
+            runner=runner,
+        )
+        if gh_error is not None:
+            gh_checked = False
+
     direct_refs, file_overlaps = _find_overlapping_prs(issue_number, target_files, open_prs)
 
     reasons: list[str] = []
@@ -255,21 +363,46 @@ def preflight_policy(
             reasons.append(f"Competing open PR file overlap: {overlap_desc}")
     elif signals["maintainer_approval_required"]:
         verdict = "COMMENT_FIRST"
-        reasons.append("Repository policy requires maintainer approval/discussion before opening a PR.")
-        maintainer_draft = build_maintainer_comment_draft(repo_slug, issue_number, issue_title)
+        reasons.append(
+            "Repository policy requires maintainer approval/request before opening a PR."
+        )
+        maintainer_draft = build_maintainer_comment_draft(
+            repo_slug,
+            issue_number,
+            issue_title,
+            target_branch=signals["target_branch"],
+        )
+    elif not gh_checked:
+        verdict = "UNVERIFIED"
+        if skip_gh:
+            reasons.append(
+                "Competing open PR check not run (--skip-gh); cannot emit GO without live check."
+            )
+        else:
+            reasons.append(
+                f"Competing open PR check failed ({gh_error}); cannot emit GO."
+            )
     else:
         verdict = "GO"
         reasons.append("No competing open PRs or maintainer-before-PR gate detected.")
 
     if signals["cla_required"]:
-        reasons.append("Notice: Repository mentions a CLA requirement.")
+        reasons.append("Notice: Repository requires a CLA (preserve CLA section in PR template).")
     if signals["dco_required"]:
-        reasons.append("Notice: Repository mentions DCO / Signed-off-by commits (git commit -s).")
+        reasons.append("Notice: Repository requires DCO sign-off (use git commit -s / Signed-off-by:).")
+    if signals["no_unsolicited_reviews"]:
+        reasons.append("Notice: Repository bans unsolicited third-party / agent PR reviews.")
+    if signals["no_trivial_prs"]:
+        reasons.append("Notice: Repository restricts trivial/one-off PRs (limit open PRs).")
+    if signals["target_branch"] != "main":
+        reasons.append(f"Notice: Target base branch is {signals['target_branch']!r}.")
 
     payload: dict[str, Any] = {
         "verdict": verdict,
         "reasons": reasons,
         "repo": repo_slug,
+        "gh_checked": gh_checked,
+        "gh_error": gh_error,
         "issue": {
             "number": issue_number,
             "title": issue_title,
@@ -281,7 +414,7 @@ def preflight_policy(
         },
         "policy": {
             **signals,
-            "contributing_path": contrib_rel,
+            "contributing_paths": contrib_paths,
             "pr_template_path": template_rel,
             "pr_template_raw": template_text,
         },
@@ -291,14 +424,15 @@ def preflight_policy(
         },
         "maintainer_comment_draft": maintainer_draft,
     }
-    write_json_atomic(state_dir / "preflight.json", payload, schema_type="preflight")
+    dest = output_path if output_path is not None else (state_dir / "preflight.json")
+    write_json_atomic(dest, payload, schema_type="preflight")
     return payload
 
 
 def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.ArgumentParser:
     p = parser or argparse.ArgumentParser(
         prog="03_preflight_policy.py",
-        description="Stage 3: Check CONTRIBUTING.md, PR template, and competing PRs.",
+        description="Stage 3: Check CONTRIBUTING docs, PR template, and competing PRs.",
     )
     p.add_argument(
         "--state-dir",
@@ -319,7 +453,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     p.add_argument(
         "--skip-gh",
         action="store_true",
-        help="Skip live gh open-PR check (local policy files only).",
+        help="Skip live gh open-PR check (emits UNVERIFIED instead of GO unless SKIP/COMMENT_FIRST).",
     )
     return p
 

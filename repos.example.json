@@ -7,6 +7,11 @@
       "priority": 1,
       "default_branch": "master",
       "ecosystem": "cpp",
+      "outside_prs_policy": "restricted",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "no_unsolicited_agent_reviews",
+      "policy_note": "Bans trivial/drive-by PRs (1 open PR limit for new contributors), bans unsolicited third-party PR reviews (bannable), requires preserving Requirements + AI usage disclosure in PR template.",
       "gpu_ci_note": "CUDA, ROCm, Metal, Vulkan, and SYCL CI jobs not run locally (CPU-only host)."
     },
     {
@@ -15,6 +20,11 @@
       "priority": 2,
       "default_branch": "main",
       "ecosystem": "python",
+      "outside_prs_policy": "open",
+      "dco_required": true,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Requires DCO sign-off (git commit -s / Signed-off-by:) per docs/contributing/README.md.",
       "gpu_ci_note": "Buildkite CUDA/ROCm GPU test suites not run locally (CPU-only host)."
     },
     {
@@ -23,6 +33,11 @@
       "priority": 3,
       "default_branch": "main",
       "ecosystem": "python",
+      "outside_prs_policy": "maintainer_approval",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "no_unsolicited_agent_reviews",
+      "policy_note": "CONTRIBUTING.md restricts PRs to issues with contributions-welcome or maintainer request and explicitly asks NOT to post long agent-written reviews on others' PRs.",
       "gpu_ci_note": "GPU/multi-GPU model integration tests not run locally (CPU-only host)."
     },
     {
@@ -31,6 +46,11 @@
       "priority": 4,
       "default_branch": "main",
       "ecosystem": "go",
+      "outside_prs_policy": "open",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Open an issue first for non-trivial changes; targeted bug fixes welcome.",
       "gpu_ci_note": "CUDA/ROCm/Metal runner GPU tests not run locally (CPU-only host)."
     },
     {
@@ -39,6 +59,11 @@
       "priority": 5,
       "default_branch": "main",
       "ecosystem": "python",
+      "outside_prs_policy": "open",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Outside PRs welcome; follow CODEOWNERS and Merge Oncalls review process.",
       "gpu_ci_note": "GPU kernel and multi-GPU serving CI suites not run locally (CPU-only host)."
     },
     {
@@ -47,14 +72,24 @@
       "priority": 6,
       "default_branch": "main",
       "ecosystem": "python",
+      "outside_prs_policy": "open",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Outside PRs welcome for CPU-safe helpers, configs, and docs.",
       "gpu_ci_note": "Triton/CUDA training and bitsandbytes GPU CI jobs not run locally (CPU-only host)."
     },
     {
       "slug": "open-webui/open-webui",
       "local_dir": "open-webui",
       "priority": 7,
-      "default_branch": "main",
+      "default_branch": "dev",
       "ecosystem": "mixed",
+      "outside_prs_policy": "maintainer_approval",
+      "dco_required": false,
+      "cla_required": true,
+      "review_policy": "open",
+      "policy_note": "DO NOT open a code PR unless a maintainer explicitly requested it (or i18n-only). Target branch is dev (PRs to main are closed). Keep CLA section.",
       "gpu_ci_note": "Full Docker/GPU inference integration tests not run locally (CPU-only host)."
     },
     {
@@ -63,6 +98,11 @@
       "priority": 8,
       "default_branch": "main",
       "ecosystem": "mixed",
+      "outside_prs_policy": "open",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Keep PR as draft until ready for review; preserve HUMAN: section untouched; linked issues normally carry ready-for-dev.",
       "gpu_ci_note": "Full Docker runtime and frontend CI workflows deferred to GitHub Actions."
     },
     {
@@ -71,6 +111,11 @@
       "priority": 9,
       "default_branch": "main",
       "ecosystem": "python",
+      "outside_prs_policy": "open",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Outside PRs welcome; search open and merged PRs first to avoid duplicates.",
       "gpu_ci_note": "Remote LLM/GPU integration tests not run locally (CPU-only host)."
     },
     {
@@ -79,6 +124,11 @@
       "priority": 10,
       "default_branch": "main",
       "ecosystem": "python",
+      "outside_prs_policy": "open",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Outside PRs welcome; follow PEP 8 and add targeted pytest coverage.",
       "gpu_ci_note": "Live provider integration tests deferred to CI."
     }
   ]

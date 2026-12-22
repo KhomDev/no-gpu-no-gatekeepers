@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,11 @@ DEFAULT_STATE_DIR = ".ngng-state"
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 UNSAFE_BRANCH_CHARS_RE = re.compile(r"[^a-z0-9/_-]")
+GITHUB_REMOTE_RE = re.compile(
+    r"^(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+    r"([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$"
+)
+POWERSHELL_TYPOGRAPHIC_QUOTES = "\u2018\u2019\u201a\u201b"
 
 
 class PipelineError(Exception):
@@ -98,44 +104,58 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Terminate an entire subprocess tree cleanly on both Windows and POSIX."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            shell=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
 def run_cmd(
     argv: Sequence[str],
     cwd: Path | None = None,
     timeout: float = 60.0,
 ) -> CommandResult:
-    """Execute a command safely with shell=False and explicit UTF-8 decoding."""
+    """Execute a command safely with shell=False and process-tree timeout cleanup."""
     cmd = [str(part) for part in argv]
     if not cmd or not cmd[0].strip():
         raise ValueError("Command argv must be a non-empty sequence of strings.")
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(cwd) if cwd is not None else None,
+        "shell": False,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    else:
+        popen_kwargs["start_new_session"] = True
+
     try:
-        completed = subprocess.run(
-            cmd,
-            cwd=str(cwd) if cwd is not None else None,
-            shell=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
-        return CommandResult(
-            argv=cmd,
-            returncode=completed.returncode,
-            stdout=completed.stdout,
-            stderr=completed.stderr,
-            timed_out=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout if isinstance(exc.stdout, str) else ""
-        stderr = exc.stderr if isinstance(exc.stderr, str) else ""
-        return CommandResult(
-            argv=cmd,
-            returncode=124,
-            stdout=stdout,
-            stderr=f"{stderr}\nCommand timed out after {timeout}s.".strip(),
-            timed_out=True,
-        )
+        proc = subprocess.Popen(cmd, **popen_kwargs)
     except FileNotFoundError as exc:
         return CommandResult(
             argv=cmd,
@@ -143,6 +163,35 @@ def run_cmd(
             stdout="",
             stderr=f"Executable not found: {exc.filename or cmd[0]}",
             timed_out=False,
+        )
+
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return CommandResult(
+            argv=cmd,
+            returncode=proc.returncode if proc.returncode is not None else 1,
+            stdout=stdout or "",
+            stderr=stderr or "",
+            timed_out=False,
+        )
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return CommandResult(
+            argv=cmd,
+            returncode=124,
+            stdout="",
+            stderr=f"Command timed out after {timeout}s (process tree terminated).",
+            timed_out=True,
         )
 
 
@@ -167,6 +216,97 @@ def split_command(command_str: str) -> list[str]:
     if not tokens:
         raise ValueError("Command string produced no arguments.")
     return tokens
+
+
+def _sanitize_shell_arg_text(value: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError("Shell argument value must be a string.")
+    if "\x00" in value:
+        raise ValueError("Shell argument must not contain null bytes.")
+    collapsed = re.sub(r"[\r\n]+", " ", value)
+    return "".join(ch for ch in collapsed if ord(ch) >= 32 and ord(ch) != 127)
+
+
+def quote_posix(value: str) -> str:
+    """Safely quote a single argument for POSIX shells (bash/zsh/sh)."""
+    cleaned = _sanitize_shell_arg_text(value)
+    return shlex.quote(cleaned)
+
+
+def quote_powershell(value: str) -> str:
+    """Safely quote a single literal string argument for Windows PowerShell / pwsh.
+
+    PowerShell treats Unicode typographic single quotes (U+2018, U+2019, U+201A,
+    U+201B) as single-quote string delimiters. We normalize those to ASCII "'"
+    first and then double every ASCII "'" inside single quotes so PowerShell
+    parses the entire result as one literal string token with zero code execution.
+    """
+    cleaned = _sanitize_shell_arg_text(value)
+    for ch in POWERSHELL_TYPOGRAPHIC_QUOTES:
+        cleaned = cleaned.replace(ch, "'")
+    escaped = cleaned.replace("'", "''")
+    return f"'{escaped}'"
+
+
+def parse_github_remote_url(url: str) -> tuple[str, str] | None:
+    """Extract (owner, repo) from a GitHub HTTPS or SSH remote URL."""
+    if not isinstance(url, str):
+        return None
+    match = GITHUB_REMOTE_RE.match(url.strip())
+    if not match:
+        return None
+    return match.group(1), match.group(2)
+
+
+def detect_fork_remote(
+    repo_path: Path,
+    upstream_slug: str,
+    runner: CommandRunner = run_cmd,
+) -> dict[str, str | None]:
+    """Inspect git remotes to distinguish upstream from the user's fork remote."""
+    upstream_owner, _ = validate_repo_slug(upstream_slug).split("/", 1)
+    res = runner(["git", "remote", "-v"], repo_path, 15.0)
+    if res.returncode != 0:
+        return {
+            "upstream_remote": None,
+            "fork_remote": None,
+            "fork_owner": None,
+        }
+
+    remotes: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] not in remotes:
+            remotes[parts[0]] = parts[1]
+
+    upstream_remote: str | None = None
+    fork_candidates: list[tuple[str, str]] = []
+    for name, url in remotes.items():
+        parsed = parse_github_remote_url(url)
+        if parsed is None:
+            continue
+        owner, _repo = parsed
+        if owner.lower() == upstream_owner.lower():
+            if upstream_remote is None or name == "upstream":
+                upstream_remote = name
+        else:
+            fork_candidates.append((name, owner))
+
+    fork_remote: str | None = None
+    fork_owner: str | None = None
+    if fork_candidates:
+        # Prefer explicit "fork" or "origin" if pointing to user's fork
+        preferred = next(
+            ((n, o) for n, o in fork_candidates if n in ("fork", "origin")),
+            fork_candidates[0],
+        )
+        fork_remote, fork_owner = preferred
+
+    return {
+        "upstream_remote": upstream_remote,
+        "fork_remote": fork_remote,
+        "fork_owner": fork_owner,
+    }
 
 
 def ensure_state_dir(state_dir: Path) -> Path:
@@ -259,14 +399,7 @@ def validate_repo_slug(slug: str) -> str:
 
 
 def sanitize_slug(raw: str, max_len: int = 48, fallback: str = "item") -> str:
-    """Convert arbitrary untrusted text into a strictly safe, idempotent ASCII slug.
-
-    Invariants:
-    - Non-empty, lowercase ASCII [a-z0-9-] only
-    - Never starts or ends with '-'
-    - Never contains '..', whitespace, backslashes, control chars, or shell metacharacters
-    - Idempotent: sanitize_slug(sanitize_slug(x)) == sanitize_slug(x)
-    """
+    """Convert arbitrary untrusted text into a strictly safe, idempotent ASCII slug."""
     if max_len < 1:
         raise ValueError("max_len must be >= 1")
     text = raw if isinstance(raw, str) else str(raw)

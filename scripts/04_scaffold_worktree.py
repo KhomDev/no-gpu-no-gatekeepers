@@ -1,5 +1,8 @@
-"""Stage 4: Create a sanitized branch and isolated git worktree off upstream/default
-branch, never dirtying the source repository working tree.
+"""Stage 4: Create a sanitized branch and isolated git worktree off the repository's
+target branch, never dirtying the source repository working tree.
+
+Refuses any preflight verdict other than GO (blocks SKIP, COMMENT_FIRST, and
+UNVERIFIED) unless --force is explicitly passed.
 
 Writes: <state_dir>/session.json (schema_type="session")
 """
@@ -23,6 +26,7 @@ from _common import (
     PathTraversalError,
     PolicyGateError,
     StateError,
+    detect_fork_remote,
     ensure_state_dir,
     read_json_state,
     resolve_contained_path,
@@ -58,6 +62,8 @@ def scaffold_worktree(
     worktree_root: Path | None = None,
     prefix: str = "fix",
     base_ref: str | None = None,
+    fork_remote: str | None = None,
+    fork_owner: str | None = None,
     force: bool = False,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
@@ -110,7 +116,11 @@ def scaffold_worktree(
     if worktree_path.exists():
         raise StateError(f"Target worktree path already exists: {worktree_path}")
 
-    ref = base_ref or str(repo_entry.get("default_branch") or "HEAD")
+    policy = preflight.get("policy") or {}
+    target_branch = str(
+        policy.get("target_branch") or repo_entry.get("default_branch") or "main"
+    )
+    ref = base_ref or target_branch
     verify_ref = runner(["git", "rev-parse", "--verify", ref], repo_path, 15.0)
     if verify_ref.returncode != 0:
         ref = "HEAD"
@@ -131,6 +141,10 @@ def scaffold_worktree(
         raise StateError("Failed to determine base HEAD SHA inside new worktree.")
     base_sha = sha_res.stdout.strip()
 
+    remotes = detect_fork_remote(repo_path, repo_slug, runner=runner)
+    resolved_fork_remote = fork_remote or remotes["fork_remote"]
+    resolved_fork_owner = fork_owner or remotes["fork_owner"]
+
     ecosystem = str(repo_entry.get("ecosystem") or "mixed")
     ensure_state_dir(state_dir)
     payload: dict[str, Any] = {
@@ -138,8 +152,12 @@ def scaffold_worktree(
         "repo_path": str(repo_path),
         "worktree_path": str(worktree_path),
         "branch": branch,
+        "target_branch": target_branch,
         "base_ref": ref,
         "base_sha": base_sha,
+        "upstream_remote": remotes["upstream_remote"],
+        "fork_remote": resolved_fork_remote,
+        "fork_owner": resolved_fork_owner,
         "ecosystem": ecosystem,
         "gpu_ci_note": str(
             repo_entry.get("gpu_ci_note") or "GPU CI jobs not run locally (CPU-only host)."
@@ -172,20 +190,18 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         default=None,
         help="External parent directory for isolated git worktrees (default: OS temp dir).",
     )
-    p.add_argument(
-        "--prefix",
-        default="fix",
-        help="Branch prefix (default: fix).",
-    )
+    p.add_argument("--prefix", default="fix", help="Branch prefix (default: fix).")
     p.add_argument(
         "--base-ref",
         default=None,
-        help="Optional git base ref (defaults to repo default_branch or HEAD).",
+        help="Optional git base ref (defaults to target_branch or HEAD).",
     )
+    p.add_argument("--fork-remote", default=None, help="Optional fork git remote name override.")
+    p.add_argument("--fork-owner", default=None, help="Optional fork GitHub owner login override.")
     p.add_argument(
         "--force",
         action="store_true",
-        help="Proceed even if preflight verdict is not GO.",
+        help="Proceed even if preflight verdict is not GO (e.g., UNVERIFIED or COMMENT_FIRST).",
     )
     return p
 
@@ -198,6 +214,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             worktree_root=args.worktree_root,
             prefix=args.prefix,
             base_ref=args.base_ref,
+            fork_remote=args.fork_remote,
+            fork_owner=args.fork_owner,
             force=args.force,
         )
     except (PolicyGateError, PathTraversalError, StateError) as exc:

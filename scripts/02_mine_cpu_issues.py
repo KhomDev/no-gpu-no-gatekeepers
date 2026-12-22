@@ -1,6 +1,11 @@
 """Stage 2: Mine open GitHub issues via gh, deterministically filter out
-GPU-only, assigned, excluded-label, and competing-PR issues, and score the
-surviving CPU-verifiable candidates.
+GPU-only, assigned, excluded-label, and competing-PR issues, and rank surviving
+candidates by likelihood of merging (0-100 bounded additive score):
+
+  1. No linked / competing open PR (hard filter + 25 base points)
+  2. Outside PRs welcome policy (0-30 points)
+  3. Reproducible on CPU & issue clarity (0-35 points)
+  4. Bounded strategic tie-breaker (1-10 points, never crushes repos #9-#10)
 
 Writes: <state_dir>/candidates.json (schema_type="candidates")
 """
@@ -112,9 +117,22 @@ EXCLUDED_LABELS: frozenset[str] = frozenset(
 )
 
 BUG_LABELS: frozenset[str] = frozenset({"bug", "defect", "regression"})
-FRIENDLY_LABELS: frozenset[str] = frozenset(
-    {"good first issue", "help wanted", "easy", "documentation", "docs", "tests", "testing"}
+WELCOME_LABELS: frozenset[str] = frozenset(
+    {
+        "good first issue",
+        "help wanted",
+        "contributions-welcome",
+        "ready-for-dev",
+        "easy",
+        "tests",
+        "testing",
+    }
 )
+OUTSIDE_POLICY_POINTS: dict[str, float] = {
+    "open": 30.0,
+    "restricted": 18.0,
+    "maintainer_approval": 8.0,
+}
 FENCE_MARKER = "\x60\x60\x60"
 
 
@@ -135,10 +153,7 @@ def classify_gpu_only(
     body: str,
     labels: Sequence[str],
 ) -> tuple[bool, list[str], list[str]]:
-    """Deterministically classify whether an issue requires GPU hardware.
-
-    Returns (is_gpu_only, gpu_hits, cpu_hits).
-    """
+    """Deterministically classify whether an issue requires GPU hardware."""
     haystack = f"{title}\n{body}\n{' '.join(labels)}".lower()
     gpu_hits = [kw for kw in GPU_KEYWORDS if kw in haystack]
     cpu_hits = [kw for kw in CPU_SIGNAL_KEYWORDS if kw in haystack]
@@ -168,40 +183,90 @@ def find_competing_prs(issue_number: int, open_prs: Sequence[dict[str, Any]]) ->
     return sorted(set(competing))
 
 
-def score_candidate(
+def score_candidate_breakdown(
     repo_priority: int,
     issue: dict[str, Any],
     cpu_hits: Sequence[str],
-) -> float:
-    """Compute a deterministic, monotonic priority score for a CPU-verifiable issue.
+    outside_prs_policy: str = "open",
+    has_competing_pr: bool = False,
+) -> dict[str, float]:
+    """Compute a bounded (0-100) merge-likelihood score and its transparent breakdown.
 
-    Higher repo priority (smaller priority integer) and stronger CPU/repro signals
-    monotonically increase or maintain the score.
+    Factors:
+    - no_competing_pr: 25 pts (0 total if a competing open PR exists)
+    - outside_prs_welcome: 0-30 pts (open=30, restricted=18, maintainer_approval=8,
+      boosted to 24 if explicitly labeled contributions-welcome/help wanted/ready-for-dev)
+    - cpu_reproducibility: 0-35 pts (CPU signals, repro block/traceback, actionable labels)
+    - strategic_tiebreaker: 1-10 pts (bounded so repos #9-#10 can beat lower-mergeability #1)
     """
-    priority_weight = max(1, 11 - int(repo_priority))
+    if has_competing_pr:
+        return {
+            "no_competing_pr": 0.0,
+            "outside_prs_welcome": 0.0,
+            "cpu_reproducibility": 0.0,
+            "strategic_tiebreaker": 0.0,
+            "total": 0.0,
+        }
+
     labels = set(_extract_label_names(issue.get("labels", [])))
     body = str(issue.get("body") or "")
     body_lower = body.lower()
 
-    cpu_score = 10.0
-    cpu_score += 2.0 * min(len(set(cpu_hits)), 4)
-    if labels & BUG_LABELS:
-        cpu_score += 3.0
-    if labels & FRIENDLY_LABELS:
-        cpu_score += 2.0
+    no_pr_pts = 25.0
+
+    policy_norm = outside_prs_policy.strip().lower()
+    outside_pts = OUTSIDE_POLICY_POINTS.get(policy_norm, 18.0)
+    if policy_norm == "maintainer_approval" and (labels & WELCOME_LABELS):
+        outside_pts = 24.0
+
+    cpu_pts = 12.0
+    cpu_pts += 3.0 * min(len(set(cpu_hits)), 4)
     if FENCE_MARKER in body or any(
         token in body_lower for token in ("traceback", "steps to reproduce", "expected", "actual")
     ):
-        cpu_score += 2.0
+        cpu_pts += 6.0
+    label_bonus = 0.0
+    if labels & BUG_LABELS:
+        label_bonus += 3.0
+    if labels & WELCOME_LABELS:
+        label_bonus += 2.0
+    cpu_pts += min(5.0, label_bonus)
     if len(body.strip()) < 40:
-        cpu_score -= 2.0
+        cpu_pts -= 6.0
 
     comments = issue.get("comments")
     comment_count = len(comments) if isinstance(comments, list) else int(comments or 0)
     if comment_count > 15:
-        cpu_score -= 1.0
+        cpu_pts -= 3.0
+    cpu_pts = max(0.0, min(35.0, cpu_pts))
 
-    return round(priority_weight * max(1.0, cpu_score), 2)
+    tiebreaker = float(max(1, min(10, 11 - int(repo_priority))))
+    total = round(max(0.0, min(100.0, no_pr_pts + outside_pts + cpu_pts + tiebreaker)), 2)
+
+    return {
+        "no_competing_pr": no_pr_pts,
+        "outside_prs_welcome": outside_pts,
+        "cpu_reproducibility": cpu_pts,
+        "strategic_tiebreaker": tiebreaker,
+        "total": total,
+    }
+
+
+def score_candidate(
+    repo_priority: int,
+    issue: dict[str, Any],
+    cpu_hits: Sequence[str],
+    outside_prs_policy: str = "open",
+    has_competing_pr: bool = False,
+) -> float:
+    """Return the bounded 0-100 merge-likelihood score."""
+    return score_candidate_breakdown(
+        repo_priority=repo_priority,
+        issue=issue,
+        cpu_hits=cpu_hits,
+        outside_prs_policy=outside_prs_policy,
+        has_competing_pr=has_competing_pr,
+    )["total"]
 
 
 def _fetch_gh_json(
@@ -223,8 +288,7 @@ def _fetch_gh_json(
 def mine_cpu_issues(
     state_dir: Path,
     limit_per_repo: int = 20,
-    pr_limit: int = 50,
-    repos_filter: Sequence[str] | None = None,
+        repos_filter: Sequence[str] | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
     """Run Stage 2 and write <state_dir>/candidates.json."""
@@ -245,6 +309,7 @@ def mine_cpu_issues(
         if allowed is not None and slug not in allowed:
             continue
         priority = int(repo["priority"])
+        outside_policy = str(repo.get("outside_prs_policy", "open"))
 
         issues, issue_err = _fetch_gh_json(
             [
@@ -255,6 +320,8 @@ def mine_cpu_issues(
                 slug,
                 "--state",
                 "open",
+                "--search",
+                "is:open no:assignee -linked:pr",
                 "--limit",
                 str(limit_per_repo),
                 "--json",
@@ -265,26 +332,6 @@ def mine_cpu_issues(
         if issue_err:
             errors.append({"repo": slug, "stage": "issues", "error": issue_err})
             continue
-
-        open_prs, pr_err = _fetch_gh_json(
-            [
-                "gh",
-                "pr",
-                "list",
-                "--repo",
-                slug,
-                "--state",
-                "open",
-                "--limit",
-                str(pr_limit),
-                "--json",
-                "number,title,body,headRefName,url,files",
-            ],
-            runner=runner,
-        )
-        if pr_err:
-            errors.append({"repo": slug, "stage": "prs", "error": pr_err})
-            open_prs = []
 
         for issue in issues:
             issue_num = issue.get("number")
@@ -323,29 +370,28 @@ def mine_cpu_issues(
                 )
                 continue
 
-            competing = find_competing_prs(issue_num, open_prs)
-            if competing:
-                filtered_out.append(
-                    {
-                        "repo": slug,
-                        "number": issue_num,
-                        "reason": f"competing_pr:{','.join(f'#{n}' for n in competing)}",
-                    }
-                )
-                continue
+            # Linked PRs excluded server-side via -linked:pr; Stage 3 does targeted PR search.
 
-            score = score_candidate(priority, issue, cpu_hits)
+            breakdown = score_candidate_breakdown(
+                repo_priority=priority,
+                issue=issue,
+                cpu_hits=cpu_hits,
+                outside_prs_policy=outside_policy,
+                has_competing_pr=False,
+            )
             candidates.append(
                 {
                     "repo": slug,
                     "repo_priority": priority,
+                    "outside_prs_policy": outside_policy,
                     "ecosystem": repo.get("ecosystem", "mixed"),
                     "number": issue_num,
                     "title": title,
                     "url": str(issue.get("url") or f"https://github.com/{slug}/issues/{issue_num}"),
                     "labels": labels,
                     "cpu_signals": sorted(set(cpu_hits)),
-                    "score": score,
+                    "score": breakdown["total"],
+                    "score_breakdown": breakdown,
                 }
             )
 
@@ -370,7 +416,7 @@ def mine_cpu_issues(
 def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.ArgumentParser:
     p = parser or argparse.ArgumentParser(
         prog="02_mine_cpu_issues.py",
-        description="Stage 2: Mine and rank CPU-verifiable open issues via gh.",
+        description="Stage 2: Mine and rank CPU-verifiable issues by merge likelihood.",
     )
     p.add_argument(
         "--state-dir",
@@ -383,12 +429,6 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         type=int,
         default=20,
         help="Max open issues to query per repo (default: 20).",
-    )
-    p.add_argument(
-        "--pr-limit",
-        type=int,
-        default=50,
-        help="Max open PRs to inspect per repo for competing-PR detection (default: 50).",
     )
     p.add_argument(
         "--repo",
@@ -404,7 +444,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     payload = mine_cpu_issues(
         state_dir=args.state_dir,
         limit_per_repo=args.limit,
-        pr_limit=args.pr_limit,
         repos_filter=args.repos,
     )
     s = payload["summary"]

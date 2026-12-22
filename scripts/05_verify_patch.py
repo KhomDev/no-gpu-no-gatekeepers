@@ -1,8 +1,12 @@
-"""Stage 5: Verify the patch inside the isolated worktree.
+"""Stage 5: Verify the committed patch inside the isolated worktree.
 
-Enforces minimal-diff guardrails, scans the diff for secrets and local user home
-paths, executes targeted CPU verification commands (shell=False), and records
-verbatim logs and GPU-CI caveats.
+Enforces:
+- At least one --cmd CPU verification command is executed and passes
+- Clean working tree (no uncommitted or untracked files) and HEAD != base_sha
+- Lane-aware minimal-diff guardrails (--lane 1: 5 files / 250 lines; --lane 2: 2 files / 50 lines)
+- DCO Signed-off-by commit check when preflight reports dco_required
+- Secret and local-path leakage scan over git diff <base_sha>..HEAD
+- Verbatim capture of BOTH stdout and stderr
 
 Writes: <state_dir>/verification.json (schema_type="verification")
 """
@@ -11,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import platform
+import re
 import sys
 import time
 from collections.abc import Sequence
@@ -32,6 +37,12 @@ from _common import (
     split_command,
     write_json_atomic,
 )
+
+LANE_DEFAULTS: dict[int, tuple[int, int]] = {
+    1: (5, 250),  # Issue Lane: max 5 files, 250 lines
+    2: (2, 50),   # Discovery Lane: max 2 files, 50 lines
+}
+SIGNED_OFF_RE = re.compile(r"(?im)^signed-off-by:\s+\S.+\s+<[^>\s]+@[^>\s]+>\s*$")
 
 
 def parse_numstat(numstat_output: str) -> dict[str, Any]:
@@ -68,26 +79,48 @@ def parse_numstat(numstat_output: str) -> dict[str, Any]:
     }
 
 
-def _extract_untracked_files(porcelain_output: str) -> list[str]:
-    untracked: list[str] = []
-    for line in porcelain_output.splitlines():
-        if line.startswith("?? "):
-            untracked.append(line[3:].strip())
-    return untracked
+def check_dco_signoffs(
+    worktree_path: Path,
+    base_sha: str,
+    runner: CommandRunner = run_cmd,
+) -> list[str]:
+    """Return commit SHAs in base_sha..HEAD missing a Signed-off-by trailer."""
+    res = runner(
+        ["git", "log", "--format=%H%x1f%B%x1e", f"{base_sha}..HEAD"],
+        worktree_path,
+        30.0,
+    )
+    if res.returncode != 0:
+        return ["<git-log-failed>"]
+    missing: list[str] = []
+    for raw_entry in res.stdout.split("\x1e"):
+        entry = raw_entry.strip()
+        if not entry or "\x1f" not in entry:
+            continue
+        sha, body = entry.split("\x1f", 1)
+        if not SIGNED_OFF_RE.search(body):
+            missing.append(sha.strip()[:12])
+    return missing
 
 
 def verify_patch(
     state_dir: Path,
     commands: Sequence[str] = (),
-    max_files: int = 5,
-    max_lines: int = 250,
-    allow_untracked: bool = False,
+    lane: int = 1,
+    max_files: int | None = None,
+    max_lines: int | None = None,
     allow_binary: bool = False,
-    allow_empty_diff: bool = False,
+    require_dco: bool | None = None,
     cmd_timeout: float = 120.0,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
     """Run Stage 5 and write <state_dir>/verification.json."""
+    if lane not in LANE_DEFAULTS:
+        raise ValueError(f"Unsupported lane: {lane!r} (expected 1 or 2).")
+    default_files, default_lines = LANE_DEFAULTS[lane]
+    eff_max_files = default_files if max_files is None else max_files
+    eff_max_lines = default_lines if max_lines is None else max_lines
+
     session = read_json_state(
         state_dir / "session.json",
         expected_schema_type="session",
@@ -97,35 +130,62 @@ def verify_patch(
     if not worktree_path.is_dir():
         raise StateError(f"Worktree directory does not exist: {worktree_path}")
 
+    dco_required = bool(require_dco) if require_dco is not None else False
+    preflight_path = state_dir / "preflight.json"
+    if require_dco is None and preflight_path.exists():
+        pf = read_json_state(preflight_path, expected_schema_type="preflight")
+        dco_required = bool((pf.get("policy") or {}).get("dco_required", False))
+
     base_sha = str(session["base_sha"])
     failures: list[str] = []
+
+    if not commands:
+        failures.append(
+            "At least one --cmd CPU verification command is required (cannot verify with 0 commands)."
+        )
 
     status_res = runner(["git", "status", "--porcelain"], worktree_path, 30.0)
     if status_res.returncode != 0:
         raise StateError(f"git status failed in worktree: {status_res.stderr.strip()}")
-    untracked = _extract_untracked_files(status_res.stdout)
-    if untracked and not allow_untracked:
-        failures.append(f"Untracked files present in worktree: {', '.join(untracked)}")
+    dirty_lines = [line for line in status_res.stdout.splitlines() if line.strip()]
+    if dirty_lines:
+        failures.append(
+            f"Working tree is not clean ({len(dirty_lines)} uncommitted/untracked entry(ies)); "
+            "commit all intended changes before running verify."
+        )
 
-    numstat_res = runner(["git", "diff", "--numstat", base_sha], worktree_path, 30.0)
+    head_res = runner(["git", "rev-parse", "HEAD"], worktree_path, 15.0)
+    if head_res.returncode != 0 or not head_res.stdout.strip():
+        raise StateError("Failed to read HEAD SHA in worktree.")
+    head_sha = head_res.stdout.strip()
+
+    if head_sha == base_sha:
+        failures.append(
+            "No commits found ahead of base_sha (HEAD == base_sha); commit your fix before verifying."
+        )
+
+    diff_range = f"{base_sha}..HEAD"
+    numstat_res = runner(["git", "diff", "--numstat", diff_range], worktree_path, 30.0)
     if numstat_res.returncode != 0:
         raise StateError(f"git diff --numstat failed: {numstat_res.stderr.strip()}")
     diff_stats = parse_numstat(numstat_res.stdout)
 
-    if diff_stats["file_count"] == 0 and not allow_empty_diff:
-        failures.append("Diff against base_sha is empty (no tracked changes found).")
-    if diff_stats["file_count"] > max_files:
+    if diff_stats["file_count"] == 0:
+        failures.append("Committed diff against base_sha is empty.")
+    if diff_stats["file_count"] > eff_max_files:
         failures.append(
-            f"Diff touches {diff_stats['file_count']} files (max allowed: {max_files})."
+            f"Diff touches {diff_stats['file_count']} files "
+            f"(lane {lane} max allowed: {eff_max_files})."
         )
-    if diff_stats["total_changed_lines"] > max_lines:
+    if diff_stats["total_changed_lines"] > eff_max_lines:
         failures.append(
-            f"Diff changes {diff_stats['total_changed_lines']} lines (max allowed: {max_lines})."
+            f"Diff changes {diff_stats['total_changed_lines']} lines "
+            f"(lane {lane} max allowed: {eff_max_lines})."
         )
     if diff_stats["binary_files"] and not allow_binary:
         failures.append(f"Binary files detected in diff: {', '.join(diff_stats['binary_files'])}")
 
-    diff_res = runner(["git", "diff", base_sha], worktree_path, 30.0)
+    diff_res = runner(["git", "diff", diff_range], worktree_path, 30.0)
     if diff_res.returncode != 0:
         raise StateError(f"git diff failed: {diff_res.stderr.strip()}")
     leaks = scan_text_for_leaks(diff_res.stdout)
@@ -134,6 +194,15 @@ def verify_patch(
         failures.append(
             f"Secret or local-path leak detected in diff ({len(leaks)} finding(s): {', '.join(kinds)})."
         )
+
+    dco_missing_commits: list[str] = []
+    if dco_required and head_sha != base_sha:
+        dco_missing_commits = check_dco_signoffs(worktree_path, base_sha, runner=runner)
+        if dco_missing_commits:
+            failures.append(
+                "Repository requires DCO sign-off (git commit -s / Signed-off-by:) "
+                f"but commit(s) lack sign-off: {', '.join(dco_missing_commits)}"
+            )
 
     command_records: list[dict[str, Any]] = []
     for raw_cmd in commands:
@@ -156,19 +225,20 @@ def verify_patch(
                 f"Verification command failed (exit {res.returncode}): {raw_cmd}"
             )
 
-    head_res = runner(["git", "rev-parse", "HEAD"], worktree_path, 15.0)
-    head_sha = head_res.stdout.strip() if head_res.returncode == 0 else base_sha
-
     passed = len(failures) == 0
     ensure_state_dir(state_dir)
     payload: dict[str, Any] = {
         "passed": passed,
         "failures": failures,
+        "lane": lane,
+        "guardrails": {"max_files": eff_max_files, "max_lines": eff_max_lines},
         "repo": session["repo"],
         "branch": session["branch"],
         "base_sha": base_sha,
         "head_sha": head_sha,
-        "untracked_files": untracked,
+        "dco_required": dco_required,
+        "dco_missing_commits": dco_missing_commits,
+        "dirty_entries": dirty_lines,
         "diff_stats": diff_stats,
         "leak_findings": [f.to_dict() for f in leaks],
         "commands": command_records,
@@ -187,7 +257,7 @@ def verify_patch(
 def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.ArgumentParser:
     p = parser or argparse.ArgumentParser(
         prog="05_verify_patch.py",
-        description="Stage 5: Enforce diff guardrails, scan leaks, and run CPU tests.",
+        description="Stage 5: Enforce committed diff guardrails, DCO, leak scan, and CPU tests.",
     )
     p.add_argument(
         "--state-dir",
@@ -200,15 +270,26 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         action="append",
         default=[],
         dest="commands",
-        help="CPU verification command to run with shell=False (repeatable).",
+        help="CPU verification command to run with shell=False (repeatable; at least 1 required).",
     )
-    p.add_argument("--max-files", type=int, default=5, help="Max changed files (default: 5).")
     p.add_argument(
-        "--max-lines", type=int, default=250, help="Max added+deleted lines (default: 250)."
+        "--lane",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="Workflow lane guardrails: 1=Issue Lane (5 files/250 lines), 2=Discovery Lane (2 files/50 lines).",
     )
-    p.add_argument("--allow-untracked", action="store_true", help="Allow untracked files.")
+    p.add_argument("--max-files", type=int, default=None, help="Override lane max changed files.")
+    p.add_argument(
+        "--max-lines", type=int, default=None, help="Override lane max added+deleted lines."
+    )
     p.add_argument("--allow-binary", action="store_true", help="Allow binary files in diff.")
-    p.add_argument("--allow-empty-diff", action="store_true", help="Allow empty diff.")
+    p.add_argument(
+        "--require-dco",
+        action="store_true",
+        default=None,
+        help="Force DCO Signed-off-by commit check (auto-enabled from preflight.json when required).",
+    )
     p.add_argument(
         "--timeout", type=float, default=120.0, help="Per-command timeout in seconds (default: 120)."
     )
@@ -221,21 +302,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = verify_patch(
             state_dir=args.state_dir,
             commands=args.commands,
+            lane=args.lane,
             max_files=args.max_files,
             max_lines=args.max_lines,
-            allow_untracked=args.allow_untracked,
             allow_binary=args.allow_binary,
-            allow_empty_diff=args.allow_empty_diff,
+            require_dco=args.require_dco,
             cmd_timeout=args.timeout,
         )
-    except StateError as exc:
+    except (StateError, ValueError) as exc:
         print(f"[stage 5: verify] ERROR: {exc}", file=sys.stderr)
         return 1
 
     status = "PASSED" if payload["passed"] else "FAILED"
     print(
         f"[stage 5: verify] {status} "
-        f"(files={payload['diff_stats']['file_count']}, "
+        f"(lane={payload['lane']}, files={payload['diff_stats']['file_count']}, "
         f"lines={payload['diff_stats']['total_changed_lines']}, "
         f"cmds={len(payload['commands'])}) -> {args.state_dir / 'verification.json'}"
     )

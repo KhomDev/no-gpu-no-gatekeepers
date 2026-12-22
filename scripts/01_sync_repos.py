@@ -1,5 +1,5 @@
 """Stage 1: Inspect local repository clones, optionally fast-forward clean branches,
-and detect locally available CPU toolchains.
+detect fork/upstream remotes, and detect locally available CPU toolchains.
 
 Writes: <state_dir>/repos.json (schema_type="repos")
 """
@@ -21,6 +21,7 @@ from _common import (
     DEFAULT_STATE_DIR,
     CommandRunner,
     StateError,
+    detect_fork_remote,
     detect_toolchains,
     ensure_state_dir,
     resolve_contained_path,
@@ -30,10 +31,12 @@ from _common import (
 )
 
 VALID_ECOSYSTEMS = {"cpp", "python", "go", "node", "mixed"}
+VALID_OUTSIDE_POLICIES = {"open", "restricted", "maintainer_approval"}
+VALID_REVIEW_POLICIES = {"open", "no_unsolicited_agent_reviews"}
 
 
 def load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
-    """Load and validate the ranked repository manifest JSON."""
+    """Load and validate the repository manifest JSON."""
     if not manifest_path.exists():
         raise StateError(f"Manifest not found: {manifest_path}")
     try:
@@ -67,9 +70,25 @@ def load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
             raise StateError(
                 f"Invalid ecosystem for {slug}: {ecosystem!r} (expected one of {sorted(VALID_ECOSYSTEMS)})"
             )
+
+        outside_policy = str(item.get("outside_prs_policy", "open")).strip().lower()
+        if outside_policy not in VALID_OUTSIDE_POLICIES:
+            raise StateError(
+                f"Invalid outside_prs_policy for {slug}: {outside_policy!r} "
+                f"(expected one of {sorted(VALID_OUTSIDE_POLICIES)})"
+            )
+
+        review_policy = str(item.get("review_policy", "open")).strip().lower()
+        if review_policy not in VALID_REVIEW_POLICIES:
+            raise StateError(
+                f"Invalid review_policy for {slug}: {review_policy!r} "
+                f"(expected one of {sorted(VALID_REVIEW_POLICIES)})"
+            )
+
         gpu_ci_note = str(
             item.get("gpu_ci_note", "GPU CI jobs not run locally (CPU-only host).")
         ).strip()
+        policy_note = str(item.get("policy_note", "")).strip()
 
         entries.append(
             {
@@ -78,6 +97,11 @@ def load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
                 "priority": priority,
                 "default_branch": default_branch,
                 "ecosystem": ecosystem,
+                "outside_prs_policy": outside_policy,
+                "dco_required": bool(item.get("dco_required", False)),
+                "cla_required": bool(item.get("cla_required", False)),
+                "review_policy": review_policy,
+                "policy_note": policy_note,
                 "gpu_ci_note": gpu_ci_note,
             }
         )
@@ -102,6 +126,8 @@ def inspect_local_repo(
         "current_branch": None,
         "head_sha": None,
         "upstream_remote": None,
+        "fork_remote": None,
+        "fork_owner": None,
         "pulled": False,
         "notes": [],
     }
@@ -125,16 +151,12 @@ def inspect_local_repo(
     current_branch = branch_res.stdout.strip() if branch_res.returncode == 0 else None
     head_sha = head_res.stdout.strip() if head_res.returncode == 0 else None
 
-    upstream_url = None
-    for remote_name in ("upstream", "origin"):
-        rem = runner(["git", "remote", "get-url", remote_name], repo_path, 15.0)
-        if rem.returncode == 0 and rem.stdout.strip():
-            upstream_url = f"{remote_name}:{rem.stdout.strip()}"
-            break
-
+    remotes = detect_fork_remote(repo_path, entry["slug"], runner=runner)
+    record["upstream_remote"] = remotes["upstream_remote"]
+    record["fork_remote"] = remotes["fork_remote"]
+    record["fork_owner"] = remotes["fork_owner"]
     record["current_branch"] = current_branch
     record["head_sha"] = head_sha
-    record["upstream_remote"] = upstream_url
 
     if is_dirty:
         record["status"] = "dirty"
@@ -195,7 +217,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         "--manifest",
         type=Path,
         default=Path("repos.example.json"),
-        help="Path to ranked repos manifest JSON (default: repos.example.json).",
+        help="Path to repos manifest JSON (default: repos.example.json).",
     )
     p.add_argument(
         "--repos-root",

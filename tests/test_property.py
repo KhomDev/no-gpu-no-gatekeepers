@@ -1,4 +1,4 @@
-"""Pure-stdlib seeded property-based tests (deterministic seed 20261222)."""
+"""Pure-stdlib seeded property-based tests (seed 20261222, >= 120 trials each)."""
 
 from __future__ import annotations
 
@@ -45,7 +45,6 @@ class TestPropertyInvariants(unittest.TestCase):
             self.assertFalse(slug.endswith("-"))
             self.assertNotIn("..", slug)
             self.assertFalse(any(ch in shell_meta or ord(ch) < 32 for ch in slug))
-            # Idempotence
             self.assertEqual(_common.sanitize_slug(slug), slug)
 
             issue_num = rng.randint(1, 999999)
@@ -53,14 +52,33 @@ class TestPropertyInvariants(unittest.TestCase):
             self.assertTrue(_common.is_safe_git_branch(branch), f"Unsafe branch: {branch!r}")
             self.assertFalse(any(ch in shell_meta or ord(ch) < 32 for ch in branch))
 
+    def test_powershell_and_posix_quoting_invariants(self) -> None:
+        rng = random.Random(SEED + 10)
+        alphabet = (
+            string.ascii_letters
+            + string.digits
+            + " ;|&$()[]{}\"'\\\x60\u2018\u2019\u201a\u201b\t\n\r"
+        )
+        for _ in range(TRIALS):
+            raw = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 80)))
+            ps = _common.quote_powershell(raw)
+            self.assertTrue(ps.startswith("'") and ps.endswith("'"))
+            for bad_q in _common.POWERSHELL_TYPOGRAPHIC_QUOTES:
+                self.assertNotIn(bad_q, ps)
+            inner = ps[1:-1]
+            self.assertEqual(len(inner.replace("''", "")) - len(inner.replace("'", "")), 0)
+
+            px = _common.quote_posix(raw)
+            self.assertNotIn("\n", px)
+            self.assertNotIn("\r", px)
+
     def test_path_containment_invariants(self) -> None:
         rng = random.Random(SEED + 1)
         safe_chars = string.ascii_lowercase + string.digits + "_-"
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
-            # 100 valid nested paths must succeed and stay inside base
-            for _ in range(100):
+            for _ in range(120):
                 depth = rng.randint(1, 4)
                 parts = [
                     "".join(rng.choice(safe_chars) for _ in range(rng.randint(1, 10)))
@@ -70,7 +88,6 @@ class TestPropertyInvariants(unittest.TestCase):
                 resolved = _common.resolve_contained_path(base, rel)
                 resolved.relative_to(base)
 
-            # 100 traversal / absolute / null-byte paths must be rejected
             bad_templates = [
                 "../{a}",
                 "../../{a}/{b}",
@@ -81,14 +98,14 @@ class TestPropertyInvariants(unittest.TestCase):
                 "\\\\server\\share\\{a}",
                 "{a}\x00{b}",
             ]
-            for _ in range(100):
+            for _ in range(120):
                 a = "".join(rng.choice(safe_chars) for _ in range(5))
                 b = "".join(rng.choice(safe_chars) for _ in range(5))
                 payload = rng.choice(bad_templates).format(a=a, b=b)
                 with self.assertRaises(_common.PathTraversalError, msg=f"Accepted {payload!r}"):
                     _common.resolve_contained_path(base, payload)
 
-    def test_scoring_determinism_and_monotonicity(self) -> None:
+    def test_scoring_determinism_bounds_and_monotonicity(self) -> None:
         rng = random.Random(SEED + 2)
         cpu_pool = list(stage02.CPU_SIGNAL_KEYWORDS)
 
@@ -100,23 +117,32 @@ class TestPropertyInvariants(unittest.TestCase):
             base_signals = rng.sample(cpu_pool, k=rng.randint(0, 2))
             extra_signals = list(set(base_signals + rng.sample(cpu_pool, k=2)))
 
-            s_high = stage02.score_candidate(p_high, issue, base_signals)
-            s_low = stage02.score_candidate(p_low, issue, base_signals)
-            self.assertGreaterEqual(s_high, s_low)
+            s_open = stage02.score_candidate(p_low, issue, base_signals, outside_prs_policy="open")
+            s_maint = stage02.score_candidate(
+                p_low, issue, base_signals, outside_prs_policy="maintainer_approval"
+            )
+            self.assertGreaterEqual(s_open, s_maint)
+            self.assertTrue(0.0 <= s_open <= 100.0)
+            self.assertTrue(0.0 <= s_maint <= 100.0)
 
-            s_more_signals = stage02.score_candidate(p_high, issue, extra_signals)
+            s_high = stage02.score_candidate(p_high, issue, base_signals, outside_prs_policy="open")
+            self.assertGreaterEqual(s_high, s_open)
+
+            s_more_signals = stage02.score_candidate(
+                p_high, issue, extra_signals, outside_prs_policy="open"
+            )
             self.assertGreaterEqual(s_more_signals, s_high)
-
-            # Strict determinism
-            self.assertEqual(s_high, stage02.score_candidate(p_high, issue, base_signals))
+            self.assertEqual(
+                s_high,
+                stage02.score_candidate(p_high, issue, base_signals, outside_prs_policy="open"),
+            )
 
     def test_secret_scanner_recall_and_benign_precision(self) -> None:
         rng = random.Random(SEED + 3)
         alnum = string.ascii_letters + string.digits
         upper_alnum = string.ascii_uppercase + string.digits
 
-        # High recall across randomized secret shapes
-        for _ in range(100):
+        for _ in range(120):
             ghp = "ghp_" + "".join(rng.choice(alnum) for _ in range(rng.randint(24, 36)))
             pat = "github_pat_" + "".join(rng.choice(alnum + "_") for _ in range(rng.randint(24, 40)))
             sk = "sk-" + "".join(rng.choice(alnum + "_-") for _ in range(rng.randint(24, 36)))
@@ -137,9 +163,8 @@ class TestPropertyInvariants(unittest.TestCase):
                 kinds = {f.kind for f in findings}
                 self.assertIn(expected_kind, kinds, f"Missed {expected_kind} in {payload!r}")
 
-        # Zero false positives on random benign identifiers, git SHAs, and relative paths
         hex_chars = "0123456789abcdef"
-        for _ in range(100):
+        for _ in range(120):
             sha = "".join(rng.choice(hex_chars) for _ in range(40))
             ident = "func_" + "".join(rng.choice(string.ascii_lowercase + "_") for _ in range(12))
             rel_path = f"src/{ident}/module_{rng.randint(1, 99)}.py"
@@ -152,7 +177,7 @@ class TestPropertyInvariants(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "roundtrip.json"
-            for i in range(60):
+            for i in range(120):
                 val = "".join(rng.choice(unicode_chars) for _ in range(rng.randint(1, 40)))
                 payload = {
                     "index": i,
