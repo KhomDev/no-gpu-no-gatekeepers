@@ -4,22 +4,35 @@ Drop this file into your local contributing workspace and tell your coding agent
 - `"start contributing"` → runs Lane 1 (Issue Lane), falling back to Lane 2 (Discovery Lane)
 - `"triage"` / `"review"` / `"improve docs"` / `"help maintainers"` → runs Lane 3 (Ecosystem Support Lane)
 
+## Automated 6-Stage Pipeline (`scripts/ngng.py`)
+
+Use the pure-stdlib sequential CLI pipeline to keep triage, policy checks, worktrees, diff guardrails, and PR rendering deterministic (state stored in `.ngng-state/`):
+
+1. `python scripts/ngng.py sync --manifest repos.example.json --repos-root ..`
+2. `python scripts/ngng.py mine --limit 20 --pr-limit 50`
+3. `python scripts/ngng.py preflight --repo <owner/repo> --issue <N>` *(or run Stages 1–3 via `ngng.py triage --top 3`)*
+4. `python scripts/ngng.py scaffold --prefix fix` *(requires `GO` verdict)*
+5. `python scripts/ngng.py verify --cmd "<targeted CPU test>"`
+6. `python scripts/ngng.py bundle --summary "<concise fix summary>"` *(never pushes or opens a PR automatically)*
+
+See `SKILL.md` for full JSON state contracts, policy-gate rules, and local test commands (`python -m unittest discover -s tests -v`).
+
 ## Priority & Mission
 
-Do not ask which repository to pick. Weight attention across all 10 repositories by their strategic importance for keeping open-weights AI free from closed-lab gatekeepers (foundational local inference and serving stacks first, then accessible fine-tuning, then open agentic stacks).
+Do not ask which repository to pick. Weight attention across all 10 repositories by their strategic importance for keeping open-weights AI free from closed-lab gatekeepers (foundational local inference and serving stacks first, then accessible fine-tuning and local UI, then open agentic stacks).
 
 ## Target Repositories
 
 1. `ggml-org/llama.cpp`
 2. `vllm-project/vllm`
-3. `unslothai/unsloth`
-4. `Eigenwise/atomic-agents` *(formerly `BrainBlend-AI/atomic-agents`)*
+3. `huggingface/transformers`
+4. `ollama/ollama`
 5. `sgl-project/sglang`
-6. `ollama/ollama`
-7. `OpenHands/OpenHands`
-8. `NousResearch/hermes-agent`
-9. `open-webui/open-webui`
-10. `huggingface/transformers`
+6. `unslothai/unsloth`
+7. `open-webui/open-webui`
+8. `OpenHands/OpenHands`
+9. `NousResearch/hermes-agent`
+10. `Eigenwise/atomic-agents` *(formerly `BrainBlend-AI/atomic-agents`)*
 
 ## Hard Constraints
 
@@ -55,18 +68,10 @@ When the user asks to **"triage"**, **"review"**, **"improve docs"**, or **"help
 ### 1. Issue Triage & Minimal Repros
 - Pick an open bug report with no reproduction script or no recent maintainer response.
 - Verify whether the issue still reproduces on `main` (CPU-only).
-- Draft a concise issue comment containing:
-  - Reproduction status (`Reproduced on CPU` / `Could not reproduce`)
-  - Minimal copy-pasteable repro script or exact command
-  - OS, Python/Go/CMake version, and commit SHA
-  - Cross-reference to any duplicate or related open issue/PR if found
+- Draft a concise issue comment containing reproduction status, minimal copy-pasteable repro command, OS/runtime versions, commit SHA, and any related issue/PR links.
 
 ### 2. Community PR Reviews
-- Inspect open, unreviewed PRs touching CPU-safe code (parsers, API servers, CLI flags, tests, docs).
-- Check strictly for:
-  - Missing edge-case unit tests
-  - Cross-platform path bugs (hardcoded `/` vs `pathlib.Path`)
-  - Unhandled exceptions, vague error messages, or accidental formatting noise
+- Inspect open, unreviewed PRs touching CPU-safe code for missing edge-case tests, cross-platform path bugs, unhandled exceptions, or formatting noise.
 - Output a constructive, polite, line-referenced review comment draft. Never post without user confirmation.
 
 ### 3. Documentation & Onboarding Fixes
@@ -74,8 +79,7 @@ When the user asks to **"triage"**, **"review"**, **"improve docs"**, or **"help
 - Keep doc PRs focused on a single page or workflow so maintainers can review and merge in seconds.
 
 ### 4. Deterministic Evals & Edge-Case Suites
-- Capture real-world failures from everyday agent/open-model usage (malformed tool calls, JSON schema mismatches, context-compaction glitches, API incompatibilities) as self-contained, deterministic test cases.
-- Package them as clean `pytest` files or minimal issue reports with exact model name, prompt, expected output, and actual output.
+- Capture real-world failures from everyday agent/open-model usage as self-contained, deterministic test cases.
 
 ### Hard Rules (Ecosystem Support Lane)
 - Never post comments, reviews, or issues on GitHub without explicit user confirmation.

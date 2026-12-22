@@ -1,0 +1,238 @@
+"""Stage 1: Inspect local repository clones, optionally fast-forward clean branches,
+and detect locally available CPU toolchains.
+
+Writes: <state_dir>/repos.json (schema_type="repos")
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _common import (
+    DEFAULT_STATE_DIR,
+    CommandRunner,
+    StateError,
+    detect_toolchains,
+    ensure_state_dir,
+    resolve_contained_path,
+    run_cmd,
+    validate_repo_slug,
+    write_json_atomic,
+)
+
+VALID_ECOSYSTEMS = {"cpp", "python", "go", "node", "mixed"}
+
+
+def load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
+    """Load and validate the ranked repository manifest JSON."""
+    if not manifest_path.exists():
+        raise StateError(f"Manifest not found: {manifest_path}")
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise StateError(f"Failed to parse manifest {manifest_path}: {exc}") from exc
+    if not isinstance(raw, dict) or not isinstance(raw.get("repos"), list):
+        raise StateError(f"Manifest {manifest_path} must be a JSON object with a 'repos' list.")
+
+    entries: list[dict[str, Any]] = []
+    seen_slugs: set[str] = set()
+    for idx, item in enumerate(raw["repos"]):
+        if not isinstance(item, dict):
+            raise StateError(f"Manifest entry #{idx} must be a JSON object.")
+        slug = validate_repo_slug(item.get("slug", ""))
+        if slug in seen_slugs:
+            raise StateError(f"Duplicate repository slug in manifest: {slug}")
+        seen_slugs.add(slug)
+
+        local_dir = item.get("local_dir")
+        if not isinstance(local_dir, str) or not local_dir.strip():
+            raise StateError(f"Invalid local_dir for {slug}: {local_dir!r}")
+
+        priority = item.get("priority")
+        if not isinstance(priority, int) or isinstance(priority, bool) or priority < 1:
+            raise StateError(f"Invalid priority for {slug}: {priority!r} (must be int >= 1)")
+
+        default_branch = str(item.get("default_branch", "main")).strip() or "main"
+        ecosystem = str(item.get("ecosystem", "mixed")).strip().lower()
+        if ecosystem not in VALID_ECOSYSTEMS:
+            raise StateError(
+                f"Invalid ecosystem for {slug}: {ecosystem!r} (expected one of {sorted(VALID_ECOSYSTEMS)})"
+            )
+        gpu_ci_note = str(
+            item.get("gpu_ci_note", "GPU CI jobs not run locally (CPU-only host).")
+        ).strip()
+
+        entries.append(
+            {
+                "slug": slug,
+                "local_dir": local_dir,
+                "priority": priority,
+                "default_branch": default_branch,
+                "ecosystem": ecosystem,
+                "gpu_ci_note": gpu_ci_note,
+            }
+        )
+
+    entries.sort(key=lambda r: (r["priority"], r["slug"]))
+    return entries
+
+
+def inspect_local_repo(
+    entry: dict[str, Any],
+    repos_root: Path,
+    pull: bool = False,
+    runner: CommandRunner = run_cmd,
+) -> dict[str, Any]:
+    """Inspect a single local repository clone without mutating dirty working trees."""
+    repo_path = resolve_contained_path(repos_root, entry["local_dir"])
+    record: dict[str, Any] = {
+        **entry,
+        "local_path": str(repo_path),
+        "exists": repo_path.exists(),
+        "status": "missing",
+        "current_branch": None,
+        "head_sha": None,
+        "upstream_remote": None,
+        "pulled": False,
+        "notes": [],
+    }
+    if not repo_path.exists():
+        return record
+    if not (repo_path / ".git").exists():
+        record["status"] = "not_a_git_repo"
+        record["notes"].append("Directory exists but does not contain .git.")
+        return record
+
+    status_res = runner(["git", "status", "--porcelain"], repo_path, 30.0)
+    if status_res.returncode != 0:
+        record["status"] = "error"
+        record["notes"].append(status_res.stderr.strip() or "git status failed")
+        return record
+
+    is_dirty = bool(status_res.stdout.strip())
+    branch_res = runner(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo_path, 15.0)
+    head_res = runner(["git", "rev-parse", "HEAD"], repo_path, 15.0)
+
+    current_branch = branch_res.stdout.strip() if branch_res.returncode == 0 else None
+    head_sha = head_res.stdout.strip() if head_res.returncode == 0 else None
+
+    upstream_url = None
+    for remote_name in ("upstream", "origin"):
+        rem = runner(["git", "remote", "get-url", remote_name], repo_path, 15.0)
+        if rem.returncode == 0 and rem.stdout.strip():
+            upstream_url = f"{remote_name}:{rem.stdout.strip()}"
+            break
+
+    record["current_branch"] = current_branch
+    record["head_sha"] = head_sha
+    record["upstream_remote"] = upstream_url
+
+    if is_dirty:
+        record["status"] = "dirty"
+        record["notes"].append("Working tree has uncommitted changes; fast-forward skipped.")
+    elif current_branch == "HEAD":
+        record["status"] = "detached"
+        record["notes"].append("Detached HEAD; fast-forward skipped.")
+    else:
+        record["status"] = "clean"
+
+    if pull and record["status"] == "clean" and current_branch == entry["default_branch"]:
+        pull_res = runner(["git", "pull", "--ff-only"], repo_path, 60.0)
+        if pull_res.returncode == 0:
+            record["pulled"] = True
+            new_head = runner(["git", "rev-parse", "HEAD"], repo_path, 15.0)
+            if new_head.returncode == 0 and new_head.stdout.strip():
+                record["head_sha"] = new_head.stdout.strip()
+        else:
+            record["notes"].append(
+                f"git pull --ff-only failed: {pull_res.stderr.strip() or pull_res.stdout.strip()}"
+            )
+
+    return record
+
+
+def sync_repos(
+    manifest_path: Path,
+    repos_root: Path,
+    state_dir: Path,
+    pull: bool = False,
+    runner: CommandRunner = run_cmd,
+) -> dict[str, Any]:
+    """Run Stage 1 and write <state_dir>/repos.json."""
+    entries = load_manifest(manifest_path)
+    ensure_state_dir(state_dir)
+    repos = [
+        inspect_local_repo(entry, repos_root=repos_root, pull=pull, runner=runner)
+        for entry in entries
+    ]
+    toolchains = detect_toolchains()
+    payload: dict[str, Any] = {
+        "manifest_path": str(manifest_path.resolve()),
+        "repos_root": str(repos_root.resolve()),
+        "pull_enabled": bool(pull),
+        "toolchains": toolchains,
+        "repos": repos,
+    }
+    write_json_atomic(state_dir / "repos.json", payload, schema_type="repos")
+    return payload
+
+
+def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.ArgumentParser:
+    p = parser or argparse.ArgumentParser(
+        prog="01_sync_repos.py",
+        description="Stage 1: Inspect local repository clones and CPU toolchains.",
+    )
+    p.add_argument(
+        "--manifest",
+        type=Path,
+        default=Path("repos.example.json"),
+        help="Path to ranked repos manifest JSON (default: repos.example.json).",
+    )
+    p.add_argument(
+        "--repos-root",
+        type=Path,
+        default=Path.cwd(),
+        help="Base directory containing local repo clones (default: current directory).",
+    )
+    p.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path(DEFAULT_STATE_DIR),
+        help=f"Pipeline state directory (default: {DEFAULT_STATE_DIR}).",
+    )
+    p.add_argument(
+        "--pull",
+        action="store_true",
+        help="Fast-forward clean clones currently on their default branch (git pull --ff-only).",
+    )
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    payload = sync_repos(
+        manifest_path=args.manifest,
+        repos_root=args.repos_root,
+        state_dir=args.state_dir,
+        pull=args.pull,
+    )
+    present = sum(1 for r in payload["repos"] if r["exists"])
+    clean = sum(1 for r in payload["repos"] if r["status"] == "clean")
+    print(
+        f"[stage 1: sync] {len(payload['repos'])} repos in manifest "
+        f"({present} present, {clean} clean) -> {args.state_dir / 'repos.json'}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

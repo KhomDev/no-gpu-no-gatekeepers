@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "repos": [
+    {
+      "slug": "ggml-org/llama.cpp",
+      "local_dir": "llama.cpp",
+      "priority": 1,
+      "default_branch": "master",
+      "ecosystem": "cpp",
+      "gpu_ci_note": "CUDA, ROCm, Metal, Vulkan, and SYCL CI jobs not run locally (CPU-only host)."
+    },
+    {
+      "slug": "vllm-project/vllm",
+      "local_dir": "vllm",
+      "priority": 2,
+      "default_branch": "main",
+      "ecosystem": "python",
+      "gpu_ci_note": "Buildkite CUDA/ROCm GPU test suites not run locally (CPU-only host)."
+    },
+    {
+      "slug": "huggingface/transformers",
+      "local_dir": "transformers",
+      "priority": 3,
+      "default_branch": "main",
+      "ecosystem": "python",
+      "gpu_ci_note": "GPU/multi-GPU model integration tests not run locally (CPU-only host)."
+    },
+    {
+      "slug": "ollama/ollama",
+      "local_dir": "ollama",
+      "priority": 4,
+      "default_branch": "main",
+      "ecosystem": "go",
+      "gpu_ci_note": "CUDA/ROCm/Metal runner GPU tests not run locally (CPU-only host)."
+    },
+    {
+      "slug": "sgl-project/sglang",
+      "local_dir": "sglang",
+      "priority": 5,
+      "default_branch": "main",
+      "ecosystem": "python",
+      "gpu_ci_note": "GPU kernel and multi-GPU serving CI suites not run locally (CPU-only host)."
+    },
+    {
+      "slug": "unslothai/unsloth",
+      "local_dir": "unsloth",
+      "priority": 6,
+      "default_branch": "main",
+      "ecosystem": "python",
+      "gpu_ci_note": "Triton/CUDA training and bitsandbytes GPU CI jobs not run locally (CPU-only host)."
+    },
+    {
+      "slug": "open-webui/open-webui",
+      "local_dir": "open-webui",
+      "priority": 7,
+      "default_branch": "main",
+      "ecosystem": "mixed",
+      "gpu_ci_note": "Full Docker/GPU inference integration tests not run locally (CPU-only host)."
+    },
+    {
+      "slug": "OpenHands/OpenHands",
+      "local_dir": "OpenHands",
+      "priority": 8,
+      "default_branch": "main",
+      "ecosystem": "mixed",
+      "gpu_ci_note": "Full Docker runtime and frontend CI workflows deferred to GitHub Actions."
+    },
+    {
+      "slug": "NousResearch/hermes-agent",
+      "local_dir": "hermes-agent",
+      "priority": 9,
+      "default_branch": "main",
+      "ecosystem": "python",
+      "gpu_ci_note": "Remote LLM/GPU integration tests not run locally (CPU-only host)."
+    },
+    {
+      "slug": "Eigenwise/atomic-agents",
+      "local_dir": "atomic-agents",
+      "priority": 10,
+      "default_branch": "main",
+      "ecosystem": "python",
+      "gpu_ci_note": "Live provider integration tests deferred to CI."
+    }
+  ]
+}

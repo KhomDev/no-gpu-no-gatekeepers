@@ -1,0 +1,170 @@
+"""Unified CLI entry point for the 6-stage No GPU, No Gatekeepers pipeline.
+
+Subcommands:
+  sync       Stage 1: Inspect local clones & CPU toolchains -> repos.json
+  mine       Stage 2: Mine & score CPU-verifiable issues -> candidates.json
+  preflight  Stage 3: Check CONTRIBUTING/PR template/competing PRs -> preflight.json
+  scaffold   Stage 4: Create sanitized branch + isolated git worktree -> session.json
+  verify     Stage 5: Enforce diff guardrails, leak scan & CPU tests -> verification.json
+  bundle     Stage 6: Render pr_body.md & print human-review commands
+  triage     Chain sync -> mine -> preflight for top N candidates
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _common import DEFAULT_STATE_DIR, CommandRunner, run_cmd
+
+stage01 = importlib.import_module("01_sync_repos")
+stage02 = importlib.import_module("02_mine_cpu_issues")
+stage03 = importlib.import_module("03_preflight_policy")
+stage04 = importlib.import_module("04_scaffold_worktree")
+stage05 = importlib.import_module("05_verify_patch")
+stage06 = importlib.import_module("06_render_pr_bundle")
+
+
+def run_triage(
+    manifest: Path,
+    repos_root: Path,
+    state_dir: Path,
+    pull: bool = False,
+    limit: int = 20,
+    pr_limit: int = 50,
+    top: int = 3,
+    repos_filter: Sequence[str] | None = None,
+    runner: CommandRunner = run_cmd,
+) -> dict[str, Any]:
+    """Chain Stage 1 (sync) -> Stage 2 (mine) -> Stage 3 (preflight) for top N candidates."""
+    repos_payload = stage01.sync_repos(
+        manifest_path=manifest,
+        repos_root=repos_root,
+        state_dir=state_dir,
+        pull=pull,
+        runner=runner,
+    )
+    candidates_payload = stage02.mine_cpu_issues(
+        state_dir=state_dir,
+        limit_per_repo=limit,
+        pr_limit=pr_limit,
+        repos_filter=repos_filter,
+        runner=runner,
+    )
+    preflight_results: list[dict[str, Any]] = []
+    for cand in candidates_payload["candidates"][: max(0, top)]:
+        pf = stage03.preflight_policy(
+            state_dir=state_dir,
+            repo_slug=cand["repo"],
+            issue_number=int(cand["number"]),
+            issue_title=str(cand["title"]),
+            runner=runner,
+        )
+        preflight_results.append(
+            {
+                "repo": pf["repo"],
+                "issue": pf["issue"]["number"],
+                "title": pf["issue"]["title"],
+                "score": cand["score"],
+                "verdict": pf["verdict"],
+                "reasons": pf["reasons"],
+            }
+        )
+    return {
+        "repos_count": len(repos_payload["repos"]),
+        "candidate_count": len(candidates_payload["candidates"]),
+        "preflight_results": preflight_results,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ngng.py",
+        description="No GPU, No Gatekeepers — 6-stage CPU-only open-source contributor pipeline.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p1 = sub.add_parser("sync", help="Stage 1: Inspect local clones and toolchains.")
+    stage01.build_parser(p1)
+
+    p2 = sub.add_parser("mine", help="Stage 2: Mine and rank CPU-verifiable issues.")
+    stage02.build_parser(p2)
+
+    p3 = sub.add_parser("preflight", help="Stage 3: Check repo policy and competing PRs.")
+    stage03.build_parser(p3)
+
+    p4 = sub.add_parser("scaffold", help="Stage 4: Create isolated git worktree.")
+    stage04.build_parser(p4)
+
+    p5 = sub.add_parser("verify", help="Stage 5: Verify diff guardrails, leaks, and CPU tests.")
+    stage05.build_parser(p5)
+
+    p6 = sub.add_parser("bundle", help="Stage 6: Render pr_body.md and human-review commands.")
+    stage06.build_parser(p6)
+
+    pt = sub.add_parser("triage", help="Chain sync -> mine -> preflight for top N candidates.")
+    pt.add_argument("--manifest", type=Path, default=Path("repos.example.json"))
+    pt.add_argument("--repos-root", type=Path, default=Path.cwd())
+    pt.add_argument("--state-dir", type=Path, default=Path(DEFAULT_STATE_DIR))
+    pt.add_argument("--pull", action="store_true")
+    pt.add_argument("--limit", type=int, default=20)
+    pt.add_argument("--pr-limit", type=int, default=50)
+    pt.add_argument("--top", type=int, default=3)
+    pt.add_argument("--repo", action="append", dest="repos")
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    dispatch_stage = {
+        "sync": stage01,
+        "mine": stage02,
+        "preflight": stage03,
+        "scaffold": stage04,
+        "verify": stage05,
+        "bundle": stage06,
+    }
+    if args.command in dispatch_stage:
+        sub_argv = list(argv[1:]) if argv is not None else sys.argv[2:]
+        return int(dispatch_stage[args.command].main(sub_argv))
+
+    if args.command == "triage":
+        result = run_triage(
+            manifest=args.manifest,
+            repos_root=args.repos_root,
+            state_dir=args.state_dir,
+            pull=args.pull,
+            limit=args.limit,
+            pr_limit=args.pr_limit,
+            top=args.top,
+            repos_filter=args.repos,
+        )
+        print(
+            f"[triage] repos={result['repos_count']} "
+            f"candidates={result['candidate_count']} "
+            f"preflighted={len(result['preflight_results'])}"
+        )
+        for item in result["preflight_results"]:
+            print(
+                f"  - {item['repo']}#{item['issue']} "
+                f"(score={item['score']}) -> {item['verdict']}: {item['title']}"
+            )
+        return 0
+
+    parser.error(f"Unknown command: {args.command}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
