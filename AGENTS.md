@@ -14,7 +14,7 @@ Do not ask which repository to pick. Rank candidates by **likelihood of merging*
 ## Automated 6-Stage Pipeline (`scripts/ngng.py`)
 
 1. `python scripts/ngng.py scout --manifest repos.example.json --repos-root .. --top 3` *(chains `sync -> mine -> preflight`, promotes top `GO` into `.ngng-state/preflight.json`)*
-2. `python scripts/ngng.py scaffold --prefix fix` *(requires `GO`; blocks `SKIP`, `COMMENT_FIRST`, `UNVERIFIED`)*
+2. `python scripts/ngng.py scaffold --candidate <N> --prefix fix` *(picks `#1`/`#2`/`#3` from `scout`; requires `GO`, starts from fetched upstream `<target_branch>`, never falls back to `HEAD`)*
 3. Implement failing test + minimal fix in the worktree and commit (`git commit -s` for DCO repos like `vllm`).
 4. `python scripts/ngng.py verify --lane 1 --cmd "<CPU test>"` *(use `--lane 2` for Discovery Lane <=50 lines / <=2 files)*
 5. `python scripts/ngng.py bundle --summary "<concise fix summary>"` *(re-verifies `HEAD`, renders `pr_body.md`, prints safe POSIX & PowerShell fork commands — never pushes automatically)*

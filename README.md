@@ -4,7 +4,7 @@
 
 **Ship real, CPU-verified PRs, bug repros, PR reviews, and docs to open-weights AI infrastructure — from any ordinary laptop.**
 
-This repository packages a disciplined **3-lane CPU-only contributor workflow** (`SKILL.md` + `AGENTS.md`) backed by a **zero-dependency, 6-stage sequential Python CLI pipeline** (`scripts/ngng.py` + `repos.example.json`) and 4 stdlib test suites.
+This repository packages a disciplined **3-lane CPU-only contributor workflow** (`SKILL.md` + `AGENTS.md`) backed by a **zero-dependency, 6-stage sequential Python CLI pipeline** (`scripts/ngng.py` + `repos.example.json`) and 5 stdlib test suites.
 
 > **Installation note:** The manual workflow works from `SKILL.md` or `AGENTS.md` alone. To use the automated 6-stage CLI, copy the full package (`SKILL.md`, `scripts/`, and `repos.example.json`) into your workspace.
 
@@ -19,7 +19,7 @@ cp repos.example.json repos.json
 python scripts/ngng.py scout --manifest repos.json --repos-root .. --top 3
 
 # Scaffold isolated external git worktree (only when verdict is GO)
-python scripts/ngng.py scaffold --prefix fix
+python scripts/ngng.py scaffold --candidate 1 --prefix fix  # pick #1, #2, or #3 from scout
 
 # Implement failing test + minimal fix in the worktree, commit (use git commit -s for DCO repos like vllm)
 python scripts/ngng.py verify --lane 1 --cmd "python -m pytest tests/test_target.py"
@@ -42,7 +42,7 @@ Repo-specific `CONTRIBUTING.md` / `AGENTS.md` rules always override generic lane
 
 ---
 
-## Running All 4 Test Suites & Linter
+## Running All 5 Test Suites & Linter
 
 ```bash
 python -m unittest discover -s tests -v

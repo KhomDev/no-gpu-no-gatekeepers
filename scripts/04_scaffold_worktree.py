@@ -1,5 +1,6 @@
 """Stage 4: Create a sanitized branch and isolated git worktree off the repository's
-target branch, never dirtying the source repository working tree.
+target branch (preferring the fetched upstream tracking ref, never falling back to HEAD),
+never dirtying the source repository working tree.
 
 Refuses any preflight verdict other than GO (blocks SKIP, COMMENT_FIRST, and
 UNVERIFIED) unless --force is explicitly passed.
@@ -24,6 +25,7 @@ from _common import (
     DEFAULT_STATE_DIR,
     CommandRunner,
     PathTraversalError,
+    PipelineError,
     PolicyGateError,
     StateError,
     detect_fork_remote,
@@ -57,6 +59,88 @@ def _is_within(child: Path, parent: Path) -> bool:
         return False
 
 
+def _resolve_base_ref(
+    repo_path: Path,
+    target_branch: str,
+    upstream_remote: str | None,
+    explicit_base_ref: str | None,
+    runner: CommandRunner,
+) -> str:
+    """Resolve the git base ref safely. Never falls back silently to current HEAD."""
+    if explicit_base_ref:
+        verify = runner(["git", "rev-parse", "--verify", explicit_base_ref], repo_path, 15.0)
+        if verify.returncode != 0:
+            raise StateError(
+                f"Explicit --base-ref {explicit_base_ref!r} does not exist in {repo_path}."
+            )
+        return explicit_base_ref
+
+    # Candidate remote names in priority order: detected upstream_remote, upstream, origin
+    remote_candidates: list[str] = []
+    for candidate in (upstream_remote, "upstream", "origin"):
+        if candidate and candidate not in remote_candidates:
+            remote_candidates.append(candidate)
+
+    for remote in remote_candidates:
+        remote_ref = f"refs/remotes/{remote}/{target_branch}"
+        check = runner(["git", "rev-parse", "--verify", remote_ref], repo_path, 15.0)
+        if check.returncode == 0:
+            return f"{remote}/{target_branch}"
+
+    local_ref = f"refs/heads/{target_branch}"
+    check_local = runner(["git", "rev-parse", "--verify", local_ref], repo_path, 15.0)
+    if check_local.returncode == 0:
+        return target_branch
+
+    fetch_remote = upstream_remote or "origin"
+    raise StateError(
+        f"Target branch {target_branch!r} not found locally or on remote {fetch_remote!r} "
+        f"in {repo_path}. Refusing to fall back to HEAD; run "
+        f"'git -C {repo_path} fetch {fetch_remote} {target_branch}' first."
+    )
+
+
+def _load_selected_preflight(
+    state_dir: Path,
+    candidate: int | None = None,
+    preflight_path: Path | None = None,
+) -> dict[str, Any]:
+    if preflight_path is not None:
+        return read_json_state(
+            preflight_path,
+            expected_schema_type="preflight",
+            required_keys=("verdict", "repo", "issue"),
+        )
+    if candidate is not None:
+        if candidate < 1:
+            raise StateError(f"--candidate must be >= 1, got {candidate}.")
+        summary = read_json_state(
+            state_dir / "scout_summary.json",
+            expected_schema_type="scout_summary",
+            required_keys=("preflight_results",),
+        )
+        results = summary["preflight_results"]
+        if not isinstance(results, list) or candidate > len(results):
+            raise StateError(
+                f"--candidate {candidate} is out of range "
+                f"(scout_summary.json has {len(results) if isinstance(results, list) else 0} candidate(s))."
+            )
+        chosen = results[candidate - 1]
+        pf_file = chosen.get("preflight_file")
+        if not isinstance(pf_file, str) or not pf_file.strip():
+            raise StateError(f"Candidate #{candidate} in scout_summary.json has no preflight_file.")
+        return read_json_state(
+            resolve_contained_path(state_dir, pf_file),
+            expected_schema_type="preflight",
+            required_keys=("verdict", "repo", "issue"),
+        )
+    return read_json_state(
+        state_dir / "preflight.json",
+        expected_schema_type="preflight",
+        required_keys=("verdict", "repo", "issue"),
+    )
+
+
 def scaffold_worktree(
     state_dir: Path,
     worktree_root: Path | None = None,
@@ -64,14 +148,16 @@ def scaffold_worktree(
     base_ref: str | None = None,
     fork_remote: str | None = None,
     fork_owner: str | None = None,
+    candidate: int | None = None,
+    preflight_path: Path | None = None,
     force: bool = False,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
     """Run Stage 4 and write <state_dir>/session.json."""
-    preflight = read_json_state(
-        state_dir / "preflight.json",
-        expected_schema_type="preflight",
-        required_keys=("verdict", "repo", "issue"),
+    preflight = _load_selected_preflight(
+        state_dir=state_dir,
+        candidate=candidate,
+        preflight_path=preflight_path,
     )
     repos_state = read_json_state(
         state_dir / "repos.json",
@@ -116,14 +202,31 @@ def scaffold_worktree(
     if worktree_path.exists():
         raise StateError(f"Target worktree path already exists: {worktree_path}")
 
-    policy = preflight.get("policy") or {}
+    upstream_aliases = list(repo_entry.get("upstream_aliases") or [])
+    remotes = detect_fork_remote(
+        repo_path,
+        repo_slug,
+        upstream_aliases=upstream_aliases,
+        expected_fork_owner=fork_owner,
+        runner=runner,
+    )
+
+    policy = dict(preflight.get("policy") or {})
+    if repo_entry.get("dco_required"):
+        policy["dco_required"] = True
+    if repo_entry.get("cla_required"):
+        policy["cla_required"] = True
+
     target_branch = str(
         policy.get("target_branch") or repo_entry.get("default_branch") or "main"
     )
-    ref = base_ref or target_branch
-    verify_ref = runner(["git", "rev-parse", "--verify", ref], repo_path, 15.0)
-    if verify_ref.returncode != 0:
-        ref = "HEAD"
+    ref = _resolve_base_ref(
+        repo_path=repo_path,
+        target_branch=target_branch,
+        upstream_remote=remotes["upstream_remote"],
+        explicit_base_ref=base_ref,
+        runner=runner,
+    )
 
     add_res = runner(
         ["git", "worktree", "add", "-b", branch, str(worktree_path), ref],
@@ -141,7 +244,6 @@ def scaffold_worktree(
         raise StateError("Failed to determine base HEAD SHA inside new worktree.")
     base_sha = sha_res.stdout.strip()
 
-    remotes = detect_fork_remote(repo_path, repo_slug, runner=runner)
     resolved_fork_remote = fork_remote or remotes["fork_remote"]
     resolved_fork_owner = fork_owner or remotes["fork_owner"]
 
@@ -149,6 +251,7 @@ def scaffold_worktree(
     ensure_state_dir(state_dir)
     payload: dict[str, Any] = {
         "repo": repo_slug,
+        "upstream_aliases": upstream_aliases,
         "repo_path": str(repo_path),
         "worktree_path": str(worktree_path),
         "branch": branch,
@@ -159,6 +262,7 @@ def scaffold_worktree(
         "fork_remote": resolved_fork_remote,
         "fork_owner": resolved_fork_owner,
         "ecosystem": ecosystem,
+        "policy": policy,
         "gpu_ci_note": str(
             repo_entry.get("gpu_ci_note") or "GPU CI jobs not run locally (CPU-only host)."
         ),
@@ -194,7 +298,19 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     p.add_argument(
         "--base-ref",
         default=None,
-        help="Optional git base ref (defaults to target_branch or HEAD).",
+        help="Optional git base ref (defaults to fetched upstream/<target_branch> or local target_branch).",
+    )
+    p.add_argument(
+        "--candidate",
+        type=int,
+        default=None,
+        help="1-based candidate index from scout_summary.json (e.g. --candidate 2).",
+    )
+    p.add_argument(
+        "--preflight",
+        type=Path,
+        default=None,
+        help="Explicit preflight JSON file path (overrides default preflight.json).",
     )
     p.add_argument("--fork-remote", default=None, help="Optional fork git remote name override.")
     p.add_argument("--fork-owner", default=None, help="Optional fork GitHub owner login override.")
@@ -216,14 +332,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_ref=args.base_ref,
             fork_remote=args.fork_remote,
             fork_owner=args.fork_owner,
+            candidate=args.candidate,
+            preflight_path=args.preflight,
             force=args.force,
         )
-    except (PolicyGateError, PathTraversalError, StateError) as exc:
-        print(f"[stage 4: scaffold] BLOCKED: {exc}", file=sys.stderr)
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"[stage 4: scaffold] ERROR: {exc}", file=sys.stderr)
         return 1
     print(
-        f"[stage 4: scaffold] branch={payload['branch']} "
-        f"worktree={payload['worktree_path']} -> {args.state_dir / 'session.json'}"
+        f"[stage 4: scaffold] Created worktree {payload['worktree_path']} "
+        f"(branch={payload['branch']}, base={payload['base_ref']}@{payload['base_sha'][:10]}) "
+        f"-> {args.state_dir / 'session.json'}"
     )
     return 0
 

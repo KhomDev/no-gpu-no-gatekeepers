@@ -4,8 +4,9 @@ Enforces:
 - At least one --cmd CPU verification command is executed and passes
 - Clean working tree (no uncommitted or untracked files) and HEAD != base_sha
 - Lane-aware minimal-diff guardrails (--lane 1: 5 files / 250 lines; --lane 2: 2 files / 50 lines)
-- DCO Signed-off-by commit check when preflight reports dco_required
-- Secret and local-path leakage scan over git diff <base_sha>..HEAD
+- DCO Signed-off-by commit check using session policy snapshot + live repo policy
+  (immune to preflight.json being overwritten by another repo)
+- Secret and local-path leakage scan over ONLY added lines in git diff <base_sha>..HEAD
 - Verbatim capture of BOTH stdout and stderr
 
 Writes: <state_dir>/verification.json (schema_type="verification")
@@ -14,6 +15,7 @@ Writes: <state_dir>/verification.json (schema_type="verification")
 from __future__ import annotations
 
 import argparse
+import importlib
 import platform
 import re
 import sys
@@ -29,14 +31,17 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _common import (
     DEFAULT_STATE_DIR,
     CommandRunner,
+    PipelineError,
     StateError,
     ensure_state_dir,
     read_json_state,
     run_cmd,
-    scan_text_for_leaks,
+    scan_diff_for_leaks,
     split_command,
     write_json_atomic,
 )
+
+stage03 = importlib.import_module("03_preflight_policy")
 
 LANE_DEFAULTS: dict[int, tuple[int, int]] = {
     1: (5, 250),  # Issue Lane: max 5 files, 250 lines
@@ -103,6 +108,46 @@ def check_dco_signoffs(
     return missing
 
 
+def resolve_dco_required(
+    session: dict[str, Any],
+    state_dir: Path,
+    require_dco: bool | None = None,
+) -> bool:
+    """Determine DCO requirement without allowing cross-repo preflight.json to weaken it."""
+    if require_dco is not None:
+        return bool(require_dco)
+
+    dco_required = bool((session.get("policy") or {}).get("dco_required", False))
+
+    # Live re-check on the session's own repo_path (strictest wins)
+    repo_path_str = session.get("repo_path")
+    if repo_path_str:
+        repo_path = Path(str(repo_path_str))
+        if repo_path.is_dir():
+            _, contrib_txt, _, tpl_txt, agents_txt = stage03._read_local_policy_files(repo_path)
+            live_signals = stage03.detect_policy_signals(
+                contrib_txt, tpl_txt, agents_text=agents_txt
+            )
+            if live_signals.get("dco_required"):
+                dco_required = True
+
+    # Only consult preflight.json if it matches THIS session's (repo, issue)
+    preflight_path = state_dir / "preflight.json"
+    if preflight_path.exists():
+        try:
+            pf = read_json_state(preflight_path, expected_schema_type="preflight")
+            if (
+                pf.get("repo") == session.get("repo")
+                and (pf.get("issue") or {}).get("number") == (session.get("issue") or {}).get("number")
+                and (pf.get("policy") or {}).get("dco_required")
+            ):
+                dco_required = True
+        except StateError:
+            pass
+
+    return dco_required
+
+
 def verify_patch(
     state_dir: Path,
     commands: Sequence[str] = (),
@@ -130,11 +175,7 @@ def verify_patch(
     if not worktree_path.is_dir():
         raise StateError(f"Worktree directory does not exist: {worktree_path}")
 
-    dco_required = bool(require_dco) if require_dco is not None else False
-    preflight_path = state_dir / "preflight.json"
-    if require_dco is None and preflight_path.exists():
-        pf = read_json_state(preflight_path, expected_schema_type="preflight")
-        dco_required = bool((pf.get("policy") or {}).get("dco_required", False))
+    dco_required = resolve_dco_required(session, state_dir, require_dco=require_dco)
 
     base_sha = str(session["base_sha"])
     failures: list[str] = []
@@ -188,11 +229,11 @@ def verify_patch(
     diff_res = runner(["git", "diff", diff_range], worktree_path, 30.0)
     if diff_res.returncode != 0:
         raise StateError(f"git diff failed: {diff_res.stderr.strip()}")
-    leaks = scan_text_for_leaks(diff_res.stdout)
+    leaks = scan_diff_for_leaks(diff_res.stdout)
     if leaks:
         kinds = sorted({f.kind for f in leaks})
         failures.append(
-            f"Secret or local-path leak detected in diff ({len(leaks)} finding(s): {', '.join(kinds)})."
+            f"Secret or local-path leak detected in added diff lines ({len(leaks)} finding(s): {', '.join(kinds)})."
         )
 
     dco_missing_commits: list[str] = []
@@ -233,6 +274,8 @@ def verify_patch(
         "lane": lane,
         "guardrails": {"max_files": eff_max_files, "max_lines": eff_max_lines},
         "repo": session["repo"],
+        "issue_number": int(session["issue"]["number"]),
+        "worktree_path": str(worktree_path),
         "branch": session["branch"],
         "base_sha": base_sha,
         "head_sha": head_sha,
@@ -288,7 +331,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         "--require-dco",
         action="store_true",
         default=None,
-        help="Force DCO Signed-off-by commit check (auto-enabled from preflight.json when required).",
+        help="Force DCO Signed-off-by commit check (auto-enabled from session/repo policy when required).",
     )
     p.add_argument(
         "--timeout", type=float, default=120.0, help="Per-command timeout in seconds (default: 120)."
@@ -309,7 +352,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             require_dco=args.require_dco,
             cmd_timeout=args.timeout,
         )
-    except (StateError, ValueError) as exc:
+    except (PipelineError, ValueError, OSError) as exc:
         print(f"[stage 5: verify] ERROR: {exc}", file=sys.stderr)
         return 1
 

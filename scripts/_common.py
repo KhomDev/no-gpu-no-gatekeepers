@@ -26,6 +26,7 @@ SCHEMA_VERSION = "1.0"
 DEFAULT_STATE_DIR = ".ngng-state"
 
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 UNSAFE_BRANCH_CHARS_RE = re.compile(r"[^a-z0-9/_-]")
 GITHUB_REMOTE_RE = re.compile(
@@ -33,6 +34,7 @@ GITHUB_REMOTE_RE = re.compile(
     r"([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$"
 )
 POWERSHELL_TYPOGRAPHIC_QUOTES = "\u2018\u2019\u201a\u201b"
+TYPOGRAPHIC_DOUBLE_QUOTES = "\u201c\u201d\u201e\u201f"
 
 
 class PipelineError(Exception):
@@ -83,6 +85,7 @@ class SecretFinding:
 _LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("github_classic_pat", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
     ("github_fine_grained_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
     ("api_secret_key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b")),
     ("aws_access_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     (
@@ -92,7 +95,11 @@ _LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("bearer_token", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{20,}")),
     (
         "windows_user_path",
-        re.compile(r"(?i)[A-Z]:[\\/]Users[\\/][^\\/\s\"'\x60<>|]+"),
+        re.compile(r'(?i)[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s"\'\x60<>|]+'),
+    ),
+    (
+        "msys_user_path",
+        re.compile(r'(?i)(?<![A-Za-z0-9_])/[a-z]/Users/[^/\s"\'\x60<>|]+'),
     ),
     ("macos_user_path", re.compile(r"(?<![A-Za-z0-9_])/Users/[A-Za-z0-9._-]+(?:/|$|\s)")),
     ("linux_user_path", re.compile(r"(?<![A-Za-z0-9_])/home/[A-Za-z0-9._-]+(?:/|$|\s)")),
@@ -136,7 +143,7 @@ def run_cmd(
     cwd: Path | None = None,
     timeout: float = 60.0,
 ) -> CommandResult:
-    """Execute a command safely with shell=False and process-tree timeout cleanup."""
+    """Run a command strictly with shell=False, killing the full process tree on timeout."""
     cmd = [str(part) for part in argv]
     if not cmd or not cmd[0].strip():
         raise ValueError("Command argv must be a non-empty sequence of strings.")
@@ -227,6 +234,22 @@ def _sanitize_shell_arg_text(value: str) -> str:
     return "".join(ch for ch in collapsed if ord(ch) >= 32 and ord(ch) != 127)
 
 
+def sanitize_title(title: str, max_len: int = 100) -> str:
+    """Sanitize a PR/issue title so it cannot inject flags into Windows PowerShell 5.1 native calls.
+
+    Replaces ASCII and typographic double quotes with ASCII single quotes, strips
+    control characters and newlines, collapses runs of whitespace, and trims to max_len.
+    """
+    cleaned = _sanitize_shell_arg_text(title)
+    cleaned = cleaned.replace('"', "'")
+    for ch in TYPOGRAPHIC_DOUBLE_QUOTES:
+        cleaned = cleaned.replace(ch, "'")
+    for ch in POWERSHELL_TYPOGRAPHIC_QUOTES:
+        cleaned = cleaned.replace(ch, "'")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:max_len].strip()
+
+
 def quote_posix(value: str) -> str:
     """Safely quote a single argument for POSIX shells (bash/zsh/sh)."""
     cleaned = _sanitize_shell_arg_text(value)
@@ -248,23 +271,62 @@ def quote_powershell(value: str) -> str:
     return f"'{escaped}'"
 
 
+def quote_powershell_native(value: str) -> str:
+    """Quote an argument for passing to a native executable (e.g. gh.exe) on PowerShell 5.1.
+
+    On Windows PowerShell 5.1, an unescaped '"' inside a single-quoted string
+    splits argv inside Win32 CommandLineToArgvW. We replace double quotes with
+    single quotes before applying PowerShell single-quoting.
+    """
+    cleaned = _sanitize_shell_arg_text(value)
+    cleaned = cleaned.replace('"', "'")
+    for ch in TYPOGRAPHIC_DOUBLE_QUOTES:
+        cleaned = cleaned.replace(ch, "'")
+    return quote_powershell(cleaned)
+
+
 def parse_github_remote_url(url: str) -> tuple[str, str] | None:
-    """Extract (owner, repo) from a GitHub HTTPS or SSH remote URL."""
-    if not isinstance(url, str):
-        return None
+    """Parse a GitHub HTTPS or SSH remote URL into (owner, repo), or None."""
     match = GITHUB_REMOTE_RE.match(url.strip())
     if not match:
         return None
     return match.group(1), match.group(2)
 
 
+def detect_gh_user(runner: CommandRunner = run_cmd) -> str | None:
+    """Return the authenticated GitHub login via gh api user, or None if unavailable."""
+    res = runner(["gh", "api", "user", "--jq", ".login"], None, 10.0)
+    if res.returncode != 0 or res.timed_out:
+        return None
+    login = res.stdout.strip().splitlines()[0].strip() if res.stdout.strip() else ""
+    if login and GITHUB_LOGIN_RE.match(login):
+        return login
+    return None
+
+
 def detect_fork_remote(
     repo_path: Path,
     upstream_slug: str,
+    upstream_aliases: Sequence[str] = (),
+    expected_fork_owner: str | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, str | None]:
-    """Inspect git remotes to distinguish upstream from the user's fork remote."""
+    """Inspect git remotes to distinguish upstream (and its aliases) from the user's fork remote.
+
+    Never assumes an arbitrary non-upstream owner (such as a renamed upstream org)
+    is the user's fork. When authenticated user / expected_fork_owner is known, a
+    remote is accepted as a fork only if its owner matches that user. When offline
+    (owner unknown), only an explicit remote named 'fork' is accepted — never 'origin'.
+    """
     upstream_owner, _ = validate_repo_slug(upstream_slug).split("/", 1)
+    upstream_owners = {upstream_owner.lower()}
+    for alias in upstream_aliases:
+        try:
+            alias_owner, _ = validate_repo_slug(alias).split("/", 1)
+            upstream_owners.add(alias_owner.lower())
+        except (TypeError, ValueError):
+            continue
+
     res = runner(["git", "remote", "-v"], repo_path, 15.0)
     if res.returncode != 0:
         return {
@@ -280,27 +342,37 @@ def detect_fork_remote(
             remotes[parts[0]] = parts[1]
 
     upstream_remote: str | None = None
-    fork_candidates: list[tuple[str, str]] = []
+    non_upstream: list[tuple[str, str]] = []
     for name, url in remotes.items():
         parsed = parse_github_remote_url(url)
         if parsed is None:
             continue
         owner, _repo = parsed
-        if owner.lower() == upstream_owner.lower():
+        if owner.lower() in upstream_owners:
             if upstream_remote is None or name == "upstream":
                 upstream_remote = name
         else:
-            fork_candidates.append((name, owner))
+            non_upstream.append((name, owner))
 
     fork_remote: str | None = None
     fork_owner: str | None = None
-    if fork_candidates:
-        # Prefer explicit "fork" or "origin" if pointing to user's fork
-        preferred = next(
-            ((n, o) for n, o in fork_candidates if n in ("fork", "origin")),
-            fork_candidates[0],
-        )
-        fork_remote, fork_owner = preferred
+    if non_upstream:
+        verified_user = expected_fork_owner or detect_gh_user(runner=runner)
+        if verified_user:
+            matching = [
+                (n, o) for n, o in non_upstream if o.lower() == verified_user.lower()
+            ]
+            if matching:
+                preferred = next(
+                    ((n, o) for n, o in matching if n in ("fork", "origin")),
+                    matching[0],
+                )
+                fork_remote, fork_owner = preferred
+        else:
+            # Offline / unknown user: ONLY trust an explicit "fork" remote, never "origin"
+            explicit_fork = next(((n, o) for n, o in non_upstream if n == "fork"), None)
+            if explicit_fork is not None:
+                fork_remote, fork_owner = explicit_fork
 
     return {
         "upstream_remote": upstream_remote,
@@ -502,6 +574,30 @@ def scan_text_for_leaks(text: str) -> list[SecretFinding]:
     for line_no, line in enumerate(text.splitlines(), start=1):
         for kind, pattern in _LEAK_PATTERNS:
             for match in pattern.finditer(line):
+                findings.append(
+                    SecretFinding(
+                        kind=kind,
+                        line_number=line_no,
+                        redacted_match=_redact_match(match.group(0)),
+                    )
+                )
+    return findings
+
+
+def scan_diff_for_leaks(diff_text: str) -> list[SecretFinding]:
+    """Scan ONLY added lines ('+', excluding '+++ ') in a unified git diff.
+
+    Allows diffs that REMOVE pre-existing hardcoded local paths or tokens.
+    """
+    if not diff_text:
+        return []
+    findings: list[SecretFinding] = []
+    for line_no, line in enumerate(diff_text.splitlines(), start=1):
+        if not line.startswith("+") or line.startswith("+++ "):
+            continue
+        added_content = line[1:]
+        for kind, pattern in _LEAK_PATTERNS:
+            for match in pattern.finditer(added_content):
                 findings.append(
                     SecretFinding(
                         kind=kind,

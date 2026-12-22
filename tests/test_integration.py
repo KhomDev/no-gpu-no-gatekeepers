@@ -101,7 +101,11 @@ def _make_hybrid_runner(
         if cmd and cmd[0] == "gh":
             if recorded_gh_calls is not None:
                 recorded_gh_calls.append(cmd)
+            if cmd[1:3] == ["api", "user"]:
+                return _common.CommandResult(cmd, 0, "devuser\n", "")
             repo = cmd[cmd.index("--repo") + 1]
+            if cmd[1:3] == ["issue", "view"]:
+                return _common.CommandResult(cmd, 0, json.dumps({"state": "OPEN", "labels": [], "assignees": []}), "")
             if cmd[1:3] == ["issue", "list"]:
                 return _common.CommandResult(cmd, 0, json.dumps(issues_by_repo.get(repo, [])), "")
             if cmd[1:3] == ["pr", "list"]:
@@ -291,7 +295,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 recorded_gh_calls=gh_calls,
             )
 
-            summary = ngng.run_scout(manifest, repos_root, state_dir, top=3, runner=runner)
+            summary = ngng.run_scout(manifest, repos_root, state_dir, top=3, max_per_repo=0, runner=runner)
             self.assertEqual(summary["selected"]["issue"], 10)
             self.assertEqual(summary["selected"]["verdict"], "GO")
 

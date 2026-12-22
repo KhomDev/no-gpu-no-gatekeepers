@@ -7,6 +7,9 @@ candidates by likelihood of merging (0-100 bounded additive score):
   3. Reproducible on CPU & issue clarity (0-35 points)
   4. Bounded strategic tie-breaker (1-10 points, never crushes repos #9-#10)
 
+By default caps surviving results at --max-per-repo 1 so --top 3 surfaces
+distinct repositories rather than near-identical issues from a single repo.
+
 Writes: <state_dir>/candidates.json (schema_type="candidates")
 """
 
@@ -27,6 +30,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _common import (
     DEFAULT_STATE_DIR,
     CommandRunner,
+    PipelineError,
     ensure_state_dir,
     read_json_state,
     run_cmd,
@@ -34,34 +38,52 @@ from _common import (
     write_json_atomic,
 )
 
-GPU_KEYWORDS: tuple[str, ...] = (
-    "cuda",
-    "rocm",
-    "nccl",
-    "triton kernel",
-    "h100",
-    "a100",
-    "b200",
-    "h200",
-    "rtx 4090",
-    "rtx 5090",
-    "vram",
-    "cudnn",
-    "cublas",
-    "cutlass",
-    "flash-attn",
-    "flashattention",
-    "flash_attn",
-    "tensorrt",
-    "nvcc",
-    "hipcc",
-    "multi-gpu",
-    "tensor parallel",
-    "pipeline parallel",
-    "bitsandbytes gpu",
-    "cuda oom",
-    "out of memory on gpu",
-    "gpu memory",
+GPU_KEYWORD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (label, re.compile(pattern, re.IGNORECASE))
+    for label, pattern in (
+        ("cuda", r"\bcuda\b"),
+        ("cudnn", r"\bcudnn\b"),
+        ("cublas", r"\bcublas\b"),
+        ("cutlass", r"\bcutlass\b"),
+        ("nccl", r"\bnccl\b"),
+        ("nvlink", r"\bnvlink\b"),
+        ("triton", r"\btriton\b"),
+        ("flash-attn", r"\bflash[-_]?attn(?:ention)?\b"),
+        ("bitsandbytes", r"\bbitsandbytes\b"),
+        ("awq", r"\bawq\b"),
+        ("gptq", r"\bgptq\b"),
+        ("marlin", r"\bmarlin\b"),
+        ("fp8", r"\bfp8\b"),
+        ("nvfp4", r"\bnvfp4\b"),
+        ("mxfp4", r"\bmxfp4\b"),
+        ("rocm", r"\brocm\b"),
+        ("hip", r"\bhip(?:cc)?\b"),
+        ("nvcc", r"\bnvcc\b"),
+        ("metal", r"\bmetal\b"),
+        ("mps", r"\bmps\b"),
+        ("vulkan", r"\bvulkan\b"),
+        ("tensorrt", r"\btensorrt\b"),
+        ("vram", r"\bvram\b"),
+        ("h100", r"\bh100\b"),
+        ("h200", r"\bh200\b"),
+        ("a100", r"\ba100\b"),
+        ("a10g", r"\ba10g\b"),
+        ("l40", r"\bl40s?\b"),
+        ("b200", r"\bb200\b"),
+        ("rtx", r"\brtx\s*(?:30|40|50)\d{2}\b"),
+        ("sm_arch", r"\bsm_?(?:80|86|89|90|100|120)\b"),
+        ("blackwell", r"\bblackwell\b"),
+        ("hopper", r"\bhopper\b"),
+        ("ampere", r"\bampere\b"),
+        ("multi-gpu", r"\bmulti[-\s]?gpu\b"),
+        ("tensor parallel", r"\btensor\s+parallel\b"),
+        ("tp=n", r"\btp\s*=\s*[2-9]\d*\b"),
+        ("pipeline parallel", r"\bpipeline\s+parallel\b"),
+        ("cuda oom", r"\bcuda\s+oom\b"),
+        ("out of memory on gpu", r"\bout\s+of\s+memory\s+on\s+gpu\b"),
+        ("gpu memory", r"\bgpu\s+memory\b"),
+        ("device=cuda", r"device\s*=\s*['\"]?cuda"),
+    )
 )
 
 CPU_EXPLICIT_OVERRIDE_KEYWORDS: tuple[str, ...] = (
@@ -71,6 +93,12 @@ CPU_EXPLICIT_OVERRIDE_KEYWORDS: tuple[str, ...] = (
     "without gpu",
     "no gpu",
     "without cuda",
+    "no cuda",
+    "cuda not available",
+    "cuda is not available",
+    "torch.cuda.is_available() == false",
+    "running on cpu",
+    "non-gpu",
 )
 
 CPU_SIGNAL_KEYWORDS: tuple[str, ...] = (
@@ -135,6 +163,50 @@ OUTSIDE_POLICY_POINTS: dict[str, float] = {
 }
 FENCE_MARKER = "\x60\x60\x60"
 
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_BOILERPLATE_HEADING_RE = re.compile(
+    r"^#{1,6}\s*(?:[^\w\n]*\s*)?"
+    r"(?:your\s+current\s+environment|environment|system\s+info(?:rmation)?|"
+    r"output\s+of\s+collect_env|before\s+submitting(?:\s+a\s+new\s+issue)?|"
+    r"checklist|prerequisites)\b",
+    re.IGNORECASE,
+)
+_ANY_HEADING_RE = re.compile(r"^#{1,6}\s+")
+_CHECKLIST_LINE_RE = re.compile(r"^\s*[-*]\s*\[[ xX]\]\s+.*$")
+_TEMPLATE_PROMPT_HEADING_RE = re.compile(
+    r"^#{1,6}\s*(?:[^\w\n]*\s*)?(?:describe\s+the\s+bug|bug\s+description|"
+    r"how\s+would\s+you\s+like\s+to\s+use\s+vllm|additional\s+context)\s*$",
+    re.IGNORECASE,
+)
+
+
+def strip_issue_template_boilerplate(body: str) -> str:
+    """Strip HTML comments, environment/checklist template sections, and checkbox items.
+
+    Prevents issue-template boilerplate (e.g. 'Your current environment: GPU RTX 4090'
+    or '- [x] I searched the documentation and config') from distorting GPU filtering
+    or inflating CPU-signal scores.
+    """
+    if not body:
+        return ""
+    without_comments = _HTML_COMMENT_RE.sub("", body)
+    kept_lines: list[str] = []
+    skipping_section = False
+    for line in without_comments.splitlines():
+        if _ANY_HEADING_RE.match(line):
+            if _BOILERPLATE_HEADING_RE.match(line):
+                skipping_section = True
+                continue
+            skipping_section = False
+            if _TEMPLATE_PROMPT_HEADING_RE.match(line):
+                continue
+        if skipping_section:
+            continue
+        if _CHECKLIST_LINE_RE.match(line):
+            continue
+        kept_lines.append(line)
+    return "\n".join(kept_lines).strip()
+
 
 def _extract_label_names(labels: Any) -> list[str]:
     if not isinstance(labels, list):
@@ -153,9 +225,14 @@ def classify_gpu_only(
     body: str,
     labels: Sequence[str],
 ) -> tuple[bool, list[str], list[str]]:
-    """Deterministically classify whether an issue requires GPU hardware."""
-    haystack = f"{title}\n{body}\n{' '.join(labels)}".lower()
-    gpu_hits = [kw for kw in GPU_KEYWORDS if kw in haystack]
+    """Deterministically classify whether an issue requires GPU hardware.
+
+    Strips issue-template boilerplate (environment blocks, HTML comments, checklists)
+    before scanning for GPU or CPU signals.
+    """
+    cleaned_body = strip_issue_template_boilerplate(body)
+    haystack = f"{title}\n{cleaned_body}\n{' '.join(labels)}".lower()
+    gpu_hits = [label for label, pat in GPU_KEYWORD_PATTERNS if pat.search(haystack)]
     cpu_hits = [kw for kw in CPU_SIGNAL_KEYWORDS if kw in haystack]
     explicit_cpu = any(kw in haystack for kw in CPU_EXPLICIT_OVERRIDE_KEYWORDS)
 
@@ -163,8 +240,7 @@ def classify_gpu_only(
         return False, gpu_hits, cpu_hits
     if explicit_cpu:
         return False, gpu_hits, cpu_hits
-    is_gpu = len(gpu_hits) >= len(cpu_hits) or len(gpu_hits) >= 2
-    return is_gpu, gpu_hits, cpu_hits
+    return True, gpu_hits, cpu_hits
 
 
 def find_competing_prs(issue_number: int, open_prs: Sequence[dict[str, Any]]) -> list[int]:
@@ -209,7 +285,7 @@ def score_candidate_breakdown(
         }
 
     labels = set(_extract_label_names(issue.get("labels", [])))
-    body = str(issue.get("body") or "")
+    body = strip_issue_template_boilerplate(str(issue.get("body") or ""))
     body_lower = body.lower()
 
     no_pr_pts = 25.0
@@ -288,7 +364,8 @@ def _fetch_gh_json(
 def mine_cpu_issues(
     state_dir: Path,
     limit_per_repo: int = 20,
-        repos_filter: Sequence[str] | None = None,
+    max_per_repo: int = 1,
+    repos_filter: Sequence[str] | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
     """Run Stage 2 and write <state_dir>/candidates.json."""
@@ -370,8 +447,6 @@ def mine_cpu_issues(
                 )
                 continue
 
-            # Linked PRs excluded server-side via -linked:pr; Stage 3 does targeted PR search.
-
             breakdown = score_candidate_breakdown(
                 repo_priority=priority,
                 issue=issue,
@@ -399,10 +474,30 @@ def mine_cpu_issues(
         key=lambda c: (-float(c["score"]), int(c["repo_priority"]), c["repo"], int(c["number"]))
     )
 
+    if max_per_repo > 0:
+        capped: list[dict[str, Any]] = []
+        per_repo_counts: dict[str, int] = {}
+        for cand in candidates:
+            repo_key = str(cand["repo"])
+            count = per_repo_counts.get(repo_key, 0)
+            if count < max_per_repo:
+                capped.append(cand)
+                per_repo_counts[repo_key] = count + 1
+            else:
+                filtered_out.append(
+                    {
+                        "repo": repo_key,
+                        "number": int(cand["number"]),
+                        "reason": f"max_per_repo_cap:{max_per_repo}",
+                    }
+                )
+        candidates = capped
+
     payload: dict[str, Any] = {
         "candidates": candidates,
         "filtered_out": filtered_out,
         "errors": errors,
+        "max_per_repo": max_per_repo,
         "summary": {
             "candidate_count": len(candidates),
             "filtered_count": len(filtered_out),
@@ -431,6 +526,12 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         help="Max open issues to query per repo (default: 20).",
     )
     p.add_argument(
+        "--max-per-repo",
+        type=int,
+        default=1,
+        help="Max surviving candidates per repo (default: 1; pass 0 for unlimited).",
+    )
+    p.add_argument(
         "--repo",
         action="append",
         dest="repos",
@@ -441,11 +542,16 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    payload = mine_cpu_issues(
-        state_dir=args.state_dir,
-        limit_per_repo=args.limit,
-        repos_filter=args.repos,
-    )
+    try:
+        payload = mine_cpu_issues(
+            state_dir=args.state_dir,
+            limit_per_repo=args.limit,
+            max_per_repo=args.max_per_repo,
+            repos_filter=args.repos,
+        )
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"[stage 2: mine] ERROR: {exc}", file=sys.stderr)
+        return 1
     s = payload["summary"]
     print(
         f"[stage 2: mine] {s['candidate_count']} CPU candidates, "

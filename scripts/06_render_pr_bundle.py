@@ -1,6 +1,6 @@
 """Stage 6: Re-verify the committed worktree, render the PR body from verified
 state artifacts, and print safe POSIX and PowerShell push/PR commands targeting
-the user's fork remote (NEVER upstream origin).
+the user's fork remote (NEVER upstream origin or an unverified remote).
 
 STRICT HUMAN-IN-THE-LOOP: This script NEVER runs git push, gh pr create,
 or any remote GitHub mutation.
@@ -25,14 +25,17 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _common import (
     DEFAULT_STATE_DIR,
     CommandRunner,
+    PipelineError,
     PolicyGateError,
-    StateError,
     detect_fork_remote,
     ensure_state_dir,
     quote_posix,
     quote_powershell,
+    quote_powershell_native,
     read_json_state,
     run_cmd,
+    sanitize_title,
+    scan_diff_for_leaks,
     scan_text_for_leaks,
     write_text_atomic,
 )
@@ -173,7 +176,7 @@ def render_pr_body(
     summary_text = (summary or f"Minimal CPU-verified fix for #{issue_num}: {issue_title}.").strip()
     verification_block = _format_verification_block(verification)
 
-    policy = preflight.get("policy") or {}
+    policy = session.get("policy") or preflight.get("policy") or {}
     template_raw = str(policy.get("pr_template_raw") or "")
     has_human_agent = bool(policy.get("has_human_agent_markers"))
 
@@ -259,11 +262,14 @@ def _reverify_worktree_state(
     diff_res = runner(["git", "diff", f"{base_sha}..HEAD"], worktree_path, 30.0)
     if diff_res.returncode != 0:
         raise PolicyGateError(f"git diff failed at bundle time: {diff_res.stderr.strip()}")
-    diff_leaks = scan_text_for_leaks(diff_res.stdout)
+    if not diff_res.stdout.strip():
+        raise PolicyGateError("Committed diff against base_sha is empty at bundle time.")
+
+    diff_leaks = scan_diff_for_leaks(diff_res.stdout)
     if diff_leaks:
         kinds = sorted({f.kind for f in diff_leaks})
         raise PolicyGateError(
-            f"Secret or local-path leak detected in committed diff at bundle time "
+            f"Secret or local-path leak detected in added diff lines at bundle time "
             f"({len(diff_leaks)} finding(s): {', '.join(kinds)})."
         )
 
@@ -284,11 +290,6 @@ def render_pr_bundle(
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
     """Run Stage 6, re-verify worktree, scan rendered body for leaks, and return safe commands."""
-    preflight = read_json_state(
-        state_dir / "preflight.json",
-        expected_schema_type="preflight",
-        required_keys=("repo", "issue", "policy"),
-    )
     session = read_json_state(
         state_dir / "session.json",
         expected_schema_type="session",
@@ -300,6 +301,16 @@ def render_pr_bundle(
         required_keys=("passed", "head_sha", "diff_stats", "commands"),
     )
 
+    # Reject cross-repo/cross-session verification artifacts
+    if (
+        (verification.get("repo") is not None and verification.get("repo") != session.get("repo"))
+        or (verification.get("branch") is not None and verification.get("branch") != session.get("branch"))
+    ):
+        raise PolicyGateError(
+            f"verification.json ({verification.get('repo')}@{verification.get('branch')}) "
+            f"does not match session.json ({session.get('repo')}@{session.get('branch')}); re-run verify."
+        )
+
     if not verification.get("passed", False):
         raise PolicyGateError(
             "Stage 5 verification did not pass; refusing to render PR bundle."
@@ -309,9 +320,29 @@ def render_pr_bundle(
             "Stage 5 verification recorded zero commands; refusing to render PR bundle."
         )
 
+    # Only use preflight.json if it matches THIS session (never mix state across repos)
+    preflight: dict[str, Any] = {"policy": session.get("policy") or {}}
+    preflight_path = state_dir / "preflight.json"
+    if preflight_path.exists():
+        pf_candidate = read_json_state(
+            preflight_path,
+            expected_schema_type="preflight",
+            required_keys=("repo", "issue", "policy"),
+        )
+        if (
+            pf_candidate.get("repo") == session.get("repo")
+            and (pf_candidate.get("issue") or {}).get("number") == (session.get("issue") or {}).get("number")
+        ):
+            preflight = pf_candidate
+        elif not session.get("policy"):
+            raise PolicyGateError(
+                f"preflight.json ({pf_candidate.get('repo')}) does not match "
+                f"session.json ({session.get('repo')}); re-run preflight/scaffold."
+            )
+
     dco_required = bool(
         verification.get("dco_required")
-        or (preflight.get("policy") or {}).get("dco_required", False)
+        or stage05.resolve_dco_required(session, state_dir)
     )
     _reverify_worktree_state(session, verification, dco_required=dco_required, runner=runner)
 
@@ -331,22 +362,34 @@ def render_pr_bundle(
     branch = str(session["branch"])
     target_branch = str(
         session.get("target_branch")
+        or (session.get("policy") or {}).get("target_branch")
         or (preflight.get("policy") or {}).get("target_branch")
         or "main"
     )
     worktree_path = str(session["worktree_path"])
+    repo_path = str(session.get("repo_path") or worktree_path)
     issue_num = int(session["issue"]["number"])
-    pr_title = (title or f"fix: resolve #{issue_num} ({session['issue'].get('title', '')})").strip()
-    pr_title = re.sub(r"[\r\n]+", " ", pr_title)[:100]
+    raw_title = (title or f"fix: resolve #{issue_num} ({session['issue'].get('title', '')})").strip()
+    pr_title = sanitize_title(raw_title, max_len=100)
 
-    remotes = detect_fork_remote(Path(worktree_path), repo_slug, runner=runner)
+    remotes = detect_fork_remote(
+        Path(worktree_path),
+        repo_slug,
+        upstream_aliases=session.get("upstream_aliases") or (),
+        expected_fork_owner=fork_owner or session.get("fork_owner"),
+        runner=runner,
+    )
     resolved_fork_remote = fork_remote or session.get("fork_remote") or remotes["fork_remote"]
     resolved_fork_owner = fork_owner or session.get("fork_owner") or remotes["fork_owner"]
 
     fork_missing = not (resolved_fork_remote and resolved_fork_owner)
     if fork_missing:
-        posix_setup = f"gh repo fork {quote_posix(repo_slug)} --remote"
-        ps_setup = f"gh repo fork {quote_powershell(repo_slug)} --remote"
+        # gh rejects --remote when a positional <repo> argument is passed; run inside the clone dir
+        posix_setup = f"cd {quote_posix(repo_path)} && gh repo fork --remote --remote-name fork"
+        ps_setup = (
+            f"Push-Location {quote_powershell(repo_path)}; "
+            "gh repo fork --remote --remote-name fork; Pop-Location"
+        )
         return {
             "pr_body_path": str(body_path),
             "pr_title": pr_title,
@@ -375,15 +418,15 @@ def render_pr_bundle(
     )
 
     ps_push = (
-        f"git -C {quote_powershell(worktree_path)} push -u "
-        f"{quote_powershell(resolved_fork_remote)} {quote_powershell(branch)}"
+        f"git -C {quote_powershell_native(worktree_path)} push -u "
+        f"{quote_powershell_native(resolved_fork_remote)} {quote_powershell_native(branch)}"
     )
     ps_pr = (
-        f"gh pr create --repo {quote_powershell(repo_slug)} "
-        f"--base {quote_powershell(target_branch)} "
-        f"--head {quote_powershell(head_spec)} --draft "
-        f"--title {quote_powershell(pr_title)} "
-        f"--body-file {quote_powershell(str(body_path))}"
+        f"gh pr create --repo {quote_powershell_native(repo_slug)} "
+        f"--base {quote_powershell_native(target_branch)} "
+        f"--head {quote_powershell_native(head_spec)} --draft "
+        f"--title {quote_powershell_native(pr_title)} "
+        f"--body-file {quote_powershell_native(str(body_path))}"
     )
 
     return {
@@ -427,7 +470,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             fork_remote=args.fork_remote,
             fork_owner=args.fork_owner,
         )
-    except (PolicyGateError, StateError, ValueError) as exc:
+    except (PipelineError, ValueError, OSError) as exc:
         print(f"[stage 6: bundle] BLOCKED: {exc}", file=sys.stderr)
         return 1
 

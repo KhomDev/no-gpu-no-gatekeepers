@@ -8,13 +8,15 @@ Subcommands:
   verify     Stage 5: Enforce committed diff guardrails, DCO, leak scan & CPU tests -> verification.json
   bundle     Stage 6: Re-verify commit, render pr_body.md & print safe fork push/PR commands
   scout      Lane 1 shortcut: chain sync -> mine -> preflight for top N candidates,
-             selecting the highest-ranked GO candidate into preflight.json
+             clearing stale preflight.json first and selecting the highest-ranked GO
+             candidate into preflight.json
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib
+import shutil
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -27,6 +29,8 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _common import (
     DEFAULT_STATE_DIR,
     CommandRunner,
+    PipelineError,
+    ensure_state_dir,
     run_cmd,
     sanitize_slug,
     write_json_atomic,
@@ -46,17 +50,29 @@ def run_scout(
     state_dir: Path,
     pull: bool = False,
     limit: int = 20,
+    max_per_repo: int = 1,
     top: int = 3,
     repos_filter: Sequence[str] | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
     """Chain Stage 1 (sync) -> Stage 2 (mine) -> Stage 3 (preflight) for top N candidates.
 
-    Writes each candidate's preflight to .ngng-state/preflight_<slug>_<issue>.json,
-    writes .ngng-state/scout_summary.json, and promotes ONLY the highest-ranked GO
-    candidate to .ngng-state/preflight.json (or the #1 candidate if none are GO so
-    scaffold safely refuses).
+    Clears any stale preflight.json before starting so an old GO verdict can never
+    survive an empty or failing scout run. Writes each candidate's preflight to
+    .ngng-state/preflight_<slug>_<issue>.json, writes .ngng-state/scout_summary.json,
+    and promotes ONLY the highest-ranked GO candidate to .ngng-state/preflight.json
+    (or the #1 non-GO candidate if none are GO so scaffold safely refuses).
     """
+    ensure_state_dir(state_dir)
+    stale_preflight = state_dir / "preflight.json"
+    if stale_preflight.exists():
+        stale_preflight.unlink()
+
+    if runner is run_cmd and shutil.which("gh") is None:
+        raise PipelineError(
+            "GitHub CLI ('gh') not found on PATH; install/authenticate gh before running scout."
+        )
+
     repos_payload = stage01.sync_repos(
         manifest_path=manifest,
         repos_root=repos_root,
@@ -67,14 +83,22 @@ def run_scout(
     candidates_payload = stage02.mine_cpu_issues(
         state_dir=state_dir,
         limit_per_repo=limit,
+        max_per_repo=max_per_repo,
         repos_filter=repos_filter,
         runner=runner,
     )
 
+    if candidates_payload["errors"] and not candidates_payload["candidates"]:
+        first_err = candidates_payload["errors"][0]
+        raise PipelineError(
+            f"Mining failed for {len(candidates_payload['errors'])} repo(s) "
+            f"(first error on {first_err.get('repo')}: {first_err.get('error')})."
+        )
+
     preflight_records: list[dict[str, Any]] = []
     full_preflights: list[dict[str, Any]] = []
     policy_cache: dict[str, Any] = {}
-    for cand in candidates_payload["candidates"][: max(0, top)]:
+    for idx, cand in enumerate(candidates_payload["candidates"][: max(0, top)], start=1):
         safe_repo = sanitize_slug(str(cand["repo"]).replace("/", "-"), max_len=40)
         issue_num = int(cand["number"])
         per_cand_path = state_dir / f"preflight_{safe_repo}_{issue_num}.json"
@@ -83,6 +107,7 @@ def run_scout(
             repo_slug=cand["repo"],
             issue_number=issue_num,
             issue_title=str(cand["title"]),
+            issue_labels=cand.get("labels") or (),
             output_path=per_cand_path,
             policy_cache=policy_cache,
             runner=runner,
@@ -90,6 +115,7 @@ def run_scout(
         full_preflights.append(pf)
         preflight_records.append(
             {
+                "index": idx,
                 "repo": pf["repo"],
                 "issue": pf["issue"]["number"],
                 "title": pf["issue"]["title"],
@@ -103,7 +129,6 @@ def run_scout(
     selected: dict[str, Any] | None = None
     if full_preflights:
         selected = next((pf for pf in full_preflights if pf["verdict"] == "GO"), full_preflights[0])
-        # Strip envelope metadata so write_json_atomic stamps fresh envelope cleanly
         clean_selected = {
             k: v
             for k, v in selected.items()
@@ -163,6 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--state-dir", type=Path, default=Path(DEFAULT_STATE_DIR))
     ps.add_argument("--pull", action="store_true")
     ps.add_argument("--limit", type=int, default=20)
+    ps.add_argument("--max-per-repo", type=int, default=1)
     ps.add_argument("--top", type=int, default=3)
     ps.add_argument("--repo", action="append", dest="repos")
 
@@ -186,15 +212,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(dispatch_stage[args.command].main(sub_argv))
 
     if args.command == "scout":
-        result = run_scout(
-            manifest=args.manifest,
-            repos_root=args.repos_root,
-            state_dir=args.state_dir,
-            pull=args.pull,
-            limit=args.limit,
-            top=args.top,
-            repos_filter=args.repos,
-        )
+        try:
+            result = run_scout(
+                manifest=args.manifest,
+                repos_root=args.repos_root,
+                state_dir=args.state_dir,
+                pull=args.pull,
+                limit=args.limit,
+                max_per_repo=args.max_per_repo,
+                top=args.top,
+                repos_filter=args.repos,
+            )
+        except (PipelineError, ValueError, OSError) as exc:
+            print(f"[scout] ERROR: {exc}", file=sys.stderr)
+            return 1
         print(
             f"[scout] repos={result['repos_count']} "
             f"candidates={result['candidate_count']} "
@@ -203,7 +234,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for item in result["preflight_results"]:
             print(
-                f"  - {item['repo']}#{item['issue']} "
+                f"  #{item['index']} {item['repo']}#{item['issue']} "
                 f"(score={item['score']}) -> {item['verdict']}: {item['title']}"
             )
         return 0

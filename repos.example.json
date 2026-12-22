@@ -34,10 +34,13 @@
       "default_branch": "main",
       "ecosystem": "python",
       "outside_prs_policy": "maintainer_approval",
+      "required_issue_labels": [
+        "contributions-welcome"
+      ],
       "dco_required": false,
       "cla_required": false,
       "review_policy": "no_unsolicited_agent_reviews",
-      "policy_note": "CONTRIBUTING.md restricts PRs to issues with contributions-welcome or maintainer request and explicitly asks NOT to post long agent-written reviews on others' PRs.",
+      "policy_note": "CONTRIBUTING.md allows PRs on issues labeled contributions-welcome (otherwise maintainer request required) and asks NOT to post long agent-written reviews on others' PRs.",
       "gpu_ci_note": "GPU/multi-GPU model integration tests not run locally (CPU-only host)."
     },
     {
@@ -99,10 +102,13 @@
       "default_branch": "main",
       "ecosystem": "mixed",
       "outside_prs_policy": "open",
+      "required_issue_labels": [
+        "ready-for-dev"
+      ],
       "dco_required": false,
       "cla_required": false,
       "review_policy": "open",
-      "policy_note": "Keep PR as draft until ready for review; preserve HUMAN: section untouched; linked issues normally carry ready-for-dev.",
+      "policy_note": "Keep PR as draft until ready for review; preserve HUMAN: section untouched; linked issue must carry ready-for-dev label.",
       "gpu_ci_note": "Full Docker runtime and frontend CI workflows deferred to GitHub Actions."
     },
     {
@@ -120,6 +126,9 @@
     },
     {
       "slug": "Eigenwise/atomic-agents",
+      "upstream_aliases": [
+        "BrainBlend-AI/atomic-agents"
+      ],
       "local_dir": "atomic-agents",
       "priority": 10,
       "default_branch": "main",

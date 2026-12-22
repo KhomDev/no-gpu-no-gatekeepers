@@ -1,6 +1,6 @@
 """Stage 3: Inspect repo CONTRIBUTING docs, AGENTS.md, PR templates, CLA/DCO gates,
-maintainer-approval rules, target branch rules, and overlapping open PRs before
-writing code.
+maintainer-approval / required-label rules, target branch rules, issue state/assignees,
+and overlapping open PRs before writing code.
 
 Emits deterministic verdict: GO | COMMENT_FIRST | SKIP | UNVERIFIED
 Writes: <state_dir>/preflight.json (schema_type="preflight")
@@ -23,6 +23,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _common import (
     DEFAULT_STATE_DIR,
     CommandRunner,
+    PipelineError,
     StateError,
     ensure_state_dir,
     read_json_state,
@@ -67,6 +68,34 @@ TARGET_DEV_BRANCH_RE = re.compile(
 PRESERVE_SECTION_RE = re.compile(
     r"(?i)(?:do\s+not\s+delete\s+this\s+section|ai\s+usage\s+disclosure|do\s+not\s+delete\s+the\s+contributor\s+license\s+agreement)"
 )
+LABEL_GATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "contributions-welcome",
+        re.compile(r"(?i)contributions-welcome"),
+    ),
+    (
+        "ready-for-dev",
+        re.compile(
+            r"(?i)(?:must\s+carry\s+the\s+[\x60'\"]?ready-for-dev[\x60'\"]?\s+label|"
+            r"labeled\s+[\x60'\"]?ready-for-dev[\x60'\"]?\s+before\s+opening)"
+        ),
+    ),
+)
+# Lines about automated dependency cooldowns (e.g. Dependabot) are NOT human-PR maintainer gates
+_NON_HUMAN_PR_POLICY_RE = re.compile(r"(?i)\b(?:dependabot|cooldown|release-age)\b")
+
+
+def _strip_non_human_pr_policy_paragraphs(text: str) -> str:
+    """Exclude Dependabot/cooldown paragraphs when checking human PR maintainer-approval gates."""
+    if not text:
+        return ""
+    paragraphs = re.split(r"\n\s*\n", text)
+    kept: list[str] = []
+    for para in paragraphs:
+        if _NON_HUMAN_PR_POLICY_RE.search(para):
+            continue
+        kept.append(para)
+    return "\n\n".join(kept)
 
 
 def detect_policy_signals(
@@ -75,11 +104,16 @@ def detect_policy_signals(
     agents_text: str = "",
     default_branch: str = "main",
 ) -> dict[str, Any]:
-    """Deterministically extract CLA, DCO, maintainer-gate, target branch, and template markers."""
+    """Deterministically extract CLA, DCO, maintainer-gate, label-gate, target branch, and template markers."""
     combined = f"{contributing_text}\n{agents_text}\n{pr_template_text}"
+    human_policy_text = (
+        f"{_strip_non_human_pr_policy_paragraphs(contributing_text)}\n"
+        f"{_strip_non_human_pr_policy_paragraphs(agents_text)}\n"
+        f"{_strip_non_human_pr_policy_paragraphs(pr_template_text)}"
+    )
     cla_required = any(p.search(combined) for p in CLA_PATTERNS)
     dco_required = any(p.search(combined) for p in DCO_PATTERNS)
-    maintainer_approval = any(p.search(combined) for p in MAINTAINER_APPROVAL_PATTERNS)
+    maintainer_approval = any(p.search(human_policy_text) for p in MAINTAINER_APPROVAL_PATTERNS)
     no_unsolicited_reviews = any(p.search(combined) for p in NO_UNSOLICITED_REVIEWS_PATTERNS)
     no_trivial_prs = any(p.search(combined) for p in NO_TRIVIAL_PRS_PATTERNS)
     has_human_marker = bool(re.search(r"(?m)^\s*(?:#+\s*)?HUMAN\s*:", pr_template_text))
@@ -87,15 +121,18 @@ def detect_policy_signals(
     has_mandatory_sections = bool(PRESERVE_SECTION_RE.search(pr_template_text))
     target_branch = "dev" if TARGET_DEV_BRANCH_RE.search(combined) else default_branch
 
+    required_issue_labels = [
+        lbl for lbl, pat in LABEL_GATE_PATTERNS if pat.search(combined)
+    ]
+
     return {
         "cla_required": cla_required,
         "dco_required": dco_required,
         "maintainer_approval_required": maintainer_approval,
+        "required_issue_labels": required_issue_labels,
         "no_unsolicited_reviews": no_unsolicited_reviews,
         "no_trivial_prs": no_trivial_prs,
         "has_human_agent_markers": has_human_marker and has_agent_marker,
-        "has_human_marker": has_human_marker,
-        "has_agent_marker": has_agent_marker,
         "has_mandatory_template_sections": has_mandatory_sections,
         "target_branch": target_branch,
     }
@@ -163,14 +200,59 @@ def _read_local_policy_files(
     )
 
 
+def _fetch_issue_meta(
+    slug: str,
+    issue_number: int,
+    runner: CommandRunner,
+) -> tuple[dict[str, Any] | None, str | None]:
+    res = runner(
+        [
+            "gh",
+            "issue",
+            "view",
+            str(int(issue_number)),
+            "--repo",
+            slug,
+            "--json",
+            "state,labels,assignees",
+        ],
+        None,
+        30.0,
+    )
+    if res.returncode != 0 or res.timed_out:
+        msg = res.stderr.strip() or f"gh issue view exited with {res.returncode}"
+        return None, msg
+    try:
+        parsed = json.loads(res.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        return None, f"Invalid JSON from gh issue view: {exc}"
+    if not isinstance(parsed, dict):
+        return None, "Unexpected non-object JSON from gh issue view."
+    return parsed, None
+
+
+def _extract_label_names(labels: Any) -> list[str]:
+    if not isinstance(labels, list):
+        return []
+    names: list[str] = []
+    for item in labels:
+        if isinstance(item, str) and item.strip():
+            names.append(item.strip().lower())
+        elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+            names.append(item["name"].strip().lower())
+    return names
+
+
 def _fetch_open_prs(
     slug: str,
     issue_number: int,
     include_files: bool,
     runner: CommandRunner,
     pr_limit: int = 20,
+    file_overlap_limit: int = 50,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    fields = "number,title,body,url,files" if include_files else "number,title,body,url"
+    # 1. Targeted search for PRs referencing this issue number (fast path)
+    search_fields = "number,title,body,url,files" if include_files else "number,title,body,url"
     res = runner(
         [
             "gh",
@@ -185,7 +267,7 @@ def _fetch_open_prs(
             "--limit",
             str(pr_limit),
             "--json",
-            fields,
+            search_fields,
         ],
         None,
         45.0,
@@ -199,7 +281,46 @@ def _fetch_open_prs(
         return [], f"Invalid JSON from gh pr list: {exc}"
     if not isinstance(parsed, list):
         return [], "Unexpected non-list JSON from gh pr list."
-    return [p for p in parsed if isinstance(p, dict)], None
+
+    by_num: dict[int, dict[str, Any]] = {}
+    for pr in parsed:
+        if isinstance(pr, dict) and isinstance(pr.get("number"), int):
+            by_num[pr["number"]] = pr
+
+    # 2. When --target-file is specified, also scan recent open PRs WITHOUT --search
+    # so open PRs editing the same file without mentioning the issue number are caught.
+    if include_files:
+        res_files = runner(
+            [
+                "gh",
+                "pr",
+                "list",
+                "--repo",
+                slug,
+                "--state",
+                "open",
+                "--limit",
+                str(file_overlap_limit),
+                "--json",
+                "number,title,body,url,files",
+            ],
+            None,
+            45.0,
+        )
+        if res_files.returncode != 0 or res_files.timed_out:
+            msg = res_files.stderr.strip() or f"gh pr list (files) exited with {res_files.returncode}"
+            return [], msg
+        try:
+            parsed_files = json.loads(res_files.stdout or "[]")
+        except json.JSONDecodeError as exc:
+            return [], f"Invalid JSON from gh pr list (files): {exc}"
+        if not isinstance(parsed_files, list):
+            return [], "Unexpected non-list JSON from gh pr list (files)."
+        for pr in parsed_files:
+            if isinstance(pr, dict) and isinstance(pr.get("number"), int):
+                by_num[pr["number"]] = pr
+
+    return list(by_num.values()), None
 
 
 def _find_overlapping_prs(
@@ -257,6 +378,7 @@ def preflight_policy(
     repo_slug: str | None = None,
     issue_number: int | None = None,
     issue_title: str | None = None,
+    issue_labels: Sequence[str] = (),
     target_files: Sequence[str] = (),
     skip_gh: bool = False,
     output_path: Path | None = None,
@@ -299,9 +421,7 @@ def preflight_policy(
 
     repo_entry = next((r for r in repos_state["repos"] if r["slug"] == repo_slug), None)
     repo_path = Path(repo_entry["local_path"]) if repo_entry and repo_entry.get("local_path") else None
-    manifest_default_branch = str(
-        (repo_entry or {}).get("default_branch") or "main"
-    )
+    manifest_default_branch = str((repo_entry or {}).get("default_branch") or "main")
 
     if policy_cache is not None and repo_slug in policy_cache:
         contrib_paths, contrib_text, template_rel, template_text, agents_text = policy_cache[
@@ -312,6 +432,7 @@ def preflight_policy(
         if policy_cache is not None:
             policy_cache[repo_slug] = policy_tuple
         contrib_paths, contrib_text, template_rel, template_text, agents_text = policy_tuple
+
     signals = detect_policy_signals(
         contrib_text,
         template_text,
@@ -329,11 +450,45 @@ def preflight_policy(
             signals["maintainer_approval_required"] = True
         if repo_entry.get("review_policy") == "no_unsolicited_agent_reviews":
             signals["no_unsolicited_reviews"] = True
+        manifest_req_labels = [
+            str(lbl).strip().lower()
+            for lbl in (repo_entry.get("required_issue_labels") or [])
+            if str(lbl).strip()
+        ]
+        if manifest_req_labels:
+            merged_labels = list(dict.fromkeys([*signals["required_issue_labels"], *manifest_req_labels]))
+            signals["required_issue_labels"] = merged_labels
 
     gh_checked = not skip_gh
     gh_error: str | None = None
     open_prs: list[dict[str, Any]] = []
+    issue_state: str = "OPEN"
+    issue_assignees: list[str] = []
+    resolved_labels: list[str] = [lbl.strip().lower() for lbl in issue_labels if lbl.strip()]
+    if selected_candidate and isinstance(selected_candidate.get("labels"), list):
+        resolved_labels = list(
+            dict.fromkeys([*resolved_labels, *_extract_label_names(selected_candidate["labels"])])
+        )
+
     if not skip_gh:
+        issue_meta, issue_err = _fetch_issue_meta(repo_slug, issue_number, runner=runner)
+        if issue_meta is not None:
+            issue_state = str(issue_meta.get("state") or "OPEN").strip().upper()
+            resolved_labels = list(
+                dict.fromkeys([*resolved_labels, *_extract_label_names(issue_meta.get("labels", []))])
+            )
+            raw_assignees = issue_meta.get("assignees") or []
+            if isinstance(raw_assignees, list):
+                for a in raw_assignees:
+                    if isinstance(a, dict) and a.get("login"):
+                        issue_assignees.append(str(a["login"]))
+                    elif isinstance(a, str) and a.strip():
+                        issue_assignees.append(a.strip())
+        elif issue_err is not None:
+            # Do not silently ignore gh errors unless it's just missing in a pure pr-only mock;
+            # still run PR check so competing PRs are caught if possible.
+            pass
+
         open_prs, gh_error = _fetch_open_prs(
             repo_slug,
             issue_number=issue_number,
@@ -345,10 +500,28 @@ def preflight_policy(
 
     direct_refs, file_overlaps = _find_overlapping_prs(issue_number, target_files, open_prs)
 
+    req_labels = signals["required_issue_labels"]
+    has_required_label = bool(req_labels and (set(resolved_labels) & set(req_labels)))
+    missing_required_label = bool(req_labels and not has_required_label)
+
+    # For label-gated repos (e.g. transformers with contributions-welcome), having the
+    # required label satisfies the maintainer-approval gate.
+    effective_maintainer_gate = (
+        signals["maintainer_approval_required"] and not has_required_label
+    ) or missing_required_label
+
     reasons: list[str] = []
     maintainer_draft: str | None = None
 
-    if direct_refs or file_overlaps:
+    if issue_state != "OPEN":
+        verdict = "SKIP"
+        reasons.append(f"Issue #{issue_number} is not open (state={issue_state}).")
+    elif issue_assignees:
+        verdict = "SKIP"
+        reasons.append(
+            f"Issue #{issue_number} is already assigned to: {', '.join(issue_assignees)}."
+        )
+    elif direct_refs or file_overlaps:
         verdict = "SKIP"
         if direct_refs:
             reasons.append(
@@ -361,11 +534,17 @@ def preflight_policy(
                 for item in file_overlaps
             )
             reasons.append(f"Competing open PR file overlap: {overlap_desc}")
-    elif signals["maintainer_approval_required"]:
+    elif effective_maintainer_gate:
         verdict = "COMMENT_FIRST"
-        reasons.append(
-            "Repository policy requires maintainer approval/request before opening a PR."
-        )
+        if missing_required_label:
+            reasons.append(
+                f"Repository requires issue label ({', '.join(req_labels)}) before opening a PR; "
+                f"issue labels are {resolved_labels or ['<none>']}."
+            )
+        else:
+            reasons.append(
+                "Repository policy requires maintainer approval/request before opening a PR."
+            )
         maintainer_draft = build_maintainer_comment_draft(
             repo_slug,
             issue_number,
@@ -384,7 +563,13 @@ def preflight_policy(
             )
     else:
         verdict = "GO"
-        reasons.append("No competing open PRs or maintainer-before-PR gate detected.")
+        if has_required_label:
+            reasons.append(
+                f"Issue carries required welcome label ({', '.join(sorted(set(resolved_labels) & set(req_labels)))}) "
+                "and no competing open PRs were detected."
+            )
+        else:
+            reasons.append("No competing open PRs or maintainer-before-PR gate detected.")
 
     if signals["cla_required"]:
         reasons.append("Notice: Repository requires a CLA (preserve CLA section in PR template).")
@@ -406,6 +591,9 @@ def preflight_policy(
         "issue": {
             "number": issue_number,
             "title": issue_title,
+            "state": issue_state,
+            "labels": resolved_labels,
+            "assignees": issue_assignees,
             "url": (
                 selected_candidate["url"]
                 if selected_candidate and selected_candidate.get("url")
@@ -444,6 +632,13 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     p.add_argument("--issue", type=int, help="Target issue number (defaults to top candidate).")
     p.add_argument("--title", help="Optional issue title override.")
     p.add_argument(
+        "--issue-label",
+        action="append",
+        default=[],
+        dest="issue_labels",
+        help="Optional issue label override (repeatable; useful with --skip-gh).",
+    )
+    p.add_argument(
         "--target-file",
         action="append",
         default=[],
@@ -460,14 +655,19 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    payload = preflight_policy(
-        state_dir=args.state_dir,
-        repo_slug=args.repo,
-        issue_number=args.issue,
-        issue_title=args.title,
-        target_files=args.target_files,
-        skip_gh=args.skip_gh,
-    )
+    try:
+        payload = preflight_policy(
+            state_dir=args.state_dir,
+            repo_slug=args.repo,
+            issue_number=args.issue,
+            issue_title=args.title,
+            issue_labels=args.issue_labels,
+            target_files=args.target_files,
+            skip_gh=args.skip_gh,
+        )
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"[stage 3: preflight] ERROR: {exc}", file=sys.stderr)
+        return 1
     print(
         f"[stage 3: preflight] {payload['repo']}#{payload['issue']['number']} "
         f"-> verdict={payload['verdict']} -> {args.state_dir / 'preflight.json'}"

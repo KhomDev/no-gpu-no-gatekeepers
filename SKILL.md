@@ -50,9 +50,9 @@ Every stage reads the previous stage's versioned JSON artifact from `.ngng-state
 | Stage | Subcommand | Script | Input State | Output State | Purpose |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `sync` | `scripts/01_sync_repos.py` | `repos.example.json` | `.ngng-state/repos.json` | Inspect local clones, detect upstream vs. fork remotes, optionally fast-forward clean default branches (`--pull`), detect CPU toolchains |
-| 2 | `mine` | `scripts/02_mine_cpu_issues.py` | `repos.json` | `.ngng-state/candidates.json` | Query open unassigned issues with server-side `-linked:pr`, filter GPU-only & excluded labels, rank by 0–100 merge likelihood |
-| 3 | `preflight` | `scripts/03_preflight_policy.py` | `repos.json` + `candidates.json` | `.ngng-state/preflight.json` | Read contributing docs, `AGENTS.md`, PR templates, and targeted per-issue `gh pr list --search <issue>`; emit `GO` / `COMMENT_FIRST` / `SKIP` / `UNVERIFIED` |
-| 4 | `scaffold` | `scripts/04_scaffold_worktree.py` | `preflight.json` + `repos.json` | `.ngng-state/session.json` | Enforce `GO` verdict (blocks `SKIP`, `COMMENT_FIRST`, `UNVERIFIED`), create sanitized branch + isolated external `git worktree` off target branch |
+| 2 | `mine` | `scripts/02_mine_cpu_issues.py` | `repos.json` | `.ngng-state/candidates.json` | Query open unassigned issues with server-side `-linked:pr`, strip template boilerplate, filter GPU-only & excluded labels, rank 0–100 by merge likelihood, cap `--max-per-repo 1` by default |
+| 3 | `preflight` | `scripts/03_preflight_policy.py` | `repos.json` + `candidates.json` | `.ngng-state/preflight.json` | Check issue state/assignees/required labels (`contributions-welcome`, `ready-for-dev`), contributing docs, `AGENTS.md`, PR templates, per-issue PR search + `--target-file` overlap; emit `GO` / `COMMENT_FIRST` / `SKIP` / `UNVERIFIED` |
+| 4 | `scaffold` | `scripts/04_scaffold_worktree.py` | `preflight.json` (or `--candidate N`) + `repos.json` | `.ngng-state/session.json` | Enforce `GO` verdict, snapshot policy into `session.json`, create sanitized branch + isolated external `git worktree` off fetched upstream `<target_branch>` (never falls back to `HEAD`) |
 | 5 | `verify` | `scripts/05_verify_patch.py` | `session.json` + optional `preflight.json` | `.ngng-state/verification.json` | Require clean tree + committed diff (`HEAD != base_sha`) + >=1 `--cmd`, enforce `--lane 1`/`2` guardrails, DCO sign-off, leak scan, capture `stdout` & `stderr` |
 | 6 | `bundle` | `scripts/06_render_pr_bundle.py` | `preflight.json` + `session.json` + `verification.json` | `.ngng-state/pr_body.md` | Re-verify `HEAD`, clean tree & diff, render `pr_body.md` (preserving `HUMAN:` & mandatory sections), print safe POSIX & PowerShell fork push/PR commands |
 | 1–3 | `scout` | `scripts/ngng.py scout` | Manifest | `preflight_<repo>_<n>.json`, `scout_summary.json`, `preflight.json` | Lane 1 shortcut: chains `sync -> mine -> preflight` for top N candidates and promotes ONLY the highest-ranked `GO` candidate to `preflight.json` |
@@ -69,7 +69,7 @@ python scripts/ngng.py scout --manifest repos.json --repos-root .. --top 3
 python scripts/ngng.py sync --manifest repos.json --repos-root .. --pull
 python scripts/ngng.py mine --limit 20
 python scripts/ngng.py preflight --repo vllm-project/vllm --issue 12345 --target-file vllm/entrypoints/openai/tool_parsers/parser.py
-python scripts/ngng.py scaffold --prefix fix
+python scripts/ngng.py scaffold --candidate 1 --prefix fix  # or --candidate 2 / --candidate 3
 
 # Implement failing test + minimal fix in the worktree, then commit (use git commit -s for DCO repos like vllm)
 python scripts/ngng.py verify --lane 1 --cmd "python -m pytest tests/test_parser.py" --cmd "ruff check ."
@@ -81,7 +81,7 @@ python scripts/ngng.py bundle --summary "Minimal CPU-verified fix with regressio
 ```bash
 cp repos.example.json repos.json
 python3 scripts/ngng.py scout --manifest repos.json --repos-root .. --top 3
-python3 scripts/ngng.py scaffold --prefix fix
+python3 scripts/ngng.py scaffold --candidate 1 --prefix fix  # or --candidate 2 / --candidate 3
 # Implement + commit inside the isolated worktree, then verify and bundle:
 python3 scripts/ngng.py verify --lane 1 --cmd "python3 -m pytest tests/test_target.py" --cmd "ruff check ."
 python3 scripts/ngng.py bundle --summary "Minimal CPU-verified fix with regression test."
@@ -128,18 +128,19 @@ Stage 3 (preflight_policy)
 ### 3. Anti-Tamper Re-Verification, Fork Remotes & Safe Shell Quoting (Stage 6)
 
 - Re-verifies `HEAD == verification.head_sha`, clean working tree, and diff leak scan at bundle time.
-- Detects upstream vs. fork remotes via `git remote -v`. Never prints `git push origin` against upstream; requires a fork remote and prints `--base <target_branch> --head <fork_owner>:<branch>` (or warns with `gh repo fork --remote`).
-- Emits BOTH POSIX (`quote_posix`) and Windows PowerShell (`quote_powershell`, normalizing Unicode typographic single quotes `‘’‚‛` and doubling ASCII `'`) commands.
+- Detects upstream (including `upstream_aliases` such as `BrainBlend-AI/atomic-agents`) vs. verified user fork remotes via `git remote -v` + `gh api user`. Never prints `git push origin` against upstream; requires a fork remote and prints `--base <target_branch> --head <fork_owner>:<branch>` (or warns with `cd <repo> && gh repo fork --remote --remote-name fork`).
+- Sanitizes PR titles (`sanitize_title`, replacing `"` and curly quotes with `'`) and emits BOTH POSIX (`quote_posix`) and Windows PowerShell 5.1 native-safe (`quote_powershell_native`) commands.
 - Preserves `HUMAN:` sections verbatim (OpenHands) and mandatory `do NOT delete` / `AI usage disclosure` / CLA sections verbatim (llama.cpp, open-webui).
 
 ---
 
-## Running All 4 Test Suites & Linter Locally (Zero `pip install`)
+## Running All 5 Test Suites & Linter Locally (Zero `pip install`)
 
 - `tests/test_unit.py` — unit tests for `_common`, manifest policies, merge-likelihood ranking, server-side `-linked:pr`, real repo policy fixtures, template preservation, CLI parsing.
 - `tests/test_property.py` — seeded (`20261222`) property-based tests (**120–150 randomized trials per property**): slug/branch invariants, PowerShell/POSIX quoting invariants, path containment, bounded 0–100 scoring monotonicity, secret scanner recall/precision, Unicode JSON round-trips.
 - `tests/test_integration.py` — real end-to-end `git init --bare` + `git clone` + `git worktree` flows (`scout --top 3`, fork remote + `--head <fork_owner>:<branch>`, `unittest` `stderr` capture, `UNVERIFIED`/`COMMENT_FIRST`/`SKIP` blocks, `vllm` DCO sign-off, missing-fork refusal).
 - `tests/test_adversarial.py` — command injection, live Windows PowerShell AST parser verification, process-tree timeout killing (`<4s` on 30s grandchild), post-verify tamper blocking, 0-`--cmd` & Lane 2 guardrails, path traversal, secret/local-path leaks, corrupted state files, prompt-injection templates, and zero personal-username leak checks.
+- `tests/test_review_regressions.py` — red-first regression suite covering PowerShell 5.1 `"` native-command argv safety, upstream alias fork protection, valid `gh repo fork --remote --remote-name fork` syntax, `--target-file` overlap, cross-repo DCO state isolation, stale `GO` clearing on empty `scout`, worktree base-ref safety, `transformers`/`OpenHands` label gates, `--candidate <N>`, added-lines-only leak scanning (`hf_`, MSYS, escaped Windows), GPU/template filtering, clean CLI error handling, sabotage gate coverage, and `--max-per-repo 1`.
 
 ```bash
 python -m py_compile scripts/*.py tests/*.py
@@ -151,6 +152,6 @@ ruff check scripts tests
 
 ## Session-Start Routing (3-Lane Workflow)
 
-- **Lane 1 (Issue Lane — default / `"start contributing"`):** Run `python scripts/ngng.py scout --top 3`, present up to 3 merge-likelihood-ranked candidates with verdicts, wait for human approval, then run `scaffold -> fix + commit -> verify --lane 1 -> bundle`.
+- **Lane 1 (Issue Lane — default / `"start contributing"`):** Run `python scripts/ngng.py scout --top 3`, present up to 3 distinct-repo merge-likelihood-ranked candidates (`#1`, `#2`, `#3`) with verdicts, wait for human approval, then run `scaffold --candidate <N> -> fix + commit -> verify --lane 1 -> bundle`.
 - **Lane 2 (Discovery Lane — fallback when Lane 1 has no clean issues):** Only in repos whose `CONTRIBUTING.md` allows unsolicited micro-PRs (skip `llama.cpp` trivial fixes, `open-webui`, and `transformers` unsolicited PRs). Strictly **<=50 lines, <=2 files** enforced by `verify --lane 2`.
 - **Lane 3 (Ecosystem Support Lane — `"triage"`, `"review"`, `"improve docs"`, `"help maintainers"`):** Minimal CPU bug repros, concise human-owned PR reviews (**NEVER post unsolicited third-party reviews on `llama.cpp` or long agent-written reviews on `transformers`**), focused docs, and deterministic evals. Never post without human confirmation.

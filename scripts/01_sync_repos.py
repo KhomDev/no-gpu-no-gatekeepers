@@ -20,6 +20,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _common import (
     DEFAULT_STATE_DIR,
     CommandRunner,
+    PipelineError,
     StateError,
     detect_fork_remote,
     detect_toolchains,
@@ -85,6 +86,18 @@ def load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
                 f"(expected one of {sorted(VALID_REVIEW_POLICIES)})"
             )
 
+        raw_aliases = item.get("upstream_aliases", [])
+        if not isinstance(raw_aliases, list):
+            raise StateError(f"Invalid upstream_aliases for {slug}: must be a list of slugs.")
+        upstream_aliases = [validate_repo_slug(str(a)) for a in raw_aliases]
+
+        raw_req_labels = item.get("required_issue_labels", [])
+        if not isinstance(raw_req_labels, list):
+            raise StateError(f"Invalid required_issue_labels for {slug}: must be a list of strings.")
+        required_issue_labels = [
+            str(lbl).strip().lower() for lbl in raw_req_labels if str(lbl).strip()
+        ]
+
         gpu_ci_note = str(
             item.get("gpu_ci_note", "GPU CI jobs not run locally (CPU-only host).")
         ).strip()
@@ -93,11 +106,13 @@ def load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
         entries.append(
             {
                 "slug": slug,
+                "upstream_aliases": upstream_aliases,
                 "local_dir": local_dir,
                 "priority": priority,
                 "default_branch": default_branch,
                 "ecosystem": ecosystem,
                 "outside_prs_policy": outside_policy,
+                "required_issue_labels": required_issue_labels,
                 "dco_required": bool(item.get("dco_required", False)),
                 "cla_required": bool(item.get("cla_required", False)),
                 "review_policy": review_policy,
@@ -151,7 +166,12 @@ def inspect_local_repo(
     current_branch = branch_res.stdout.strip() if branch_res.returncode == 0 else None
     head_sha = head_res.stdout.strip() if head_res.returncode == 0 else None
 
-    remotes = detect_fork_remote(repo_path, entry["slug"], runner=runner)
+    remotes = detect_fork_remote(
+        repo_path,
+        entry["slug"],
+        upstream_aliases=entry.get("upstream_aliases", ()),
+        runner=runner,
+    )
     record["upstream_remote"] = remotes["upstream_remote"]
     record["fork_remote"] = remotes["fork_remote"]
     record["fork_owner"] = remotes["fork_owner"]
@@ -241,12 +261,16 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    payload = sync_repos(
-        manifest_path=args.manifest,
-        repos_root=args.repos_root,
-        state_dir=args.state_dir,
-        pull=args.pull,
-    )
+    try:
+        payload = sync_repos(
+            manifest_path=args.manifest,
+            repos_root=args.repos_root,
+            state_dir=args.state_dir,
+            pull=args.pull,
+        )
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"[stage 1: sync] ERROR: {exc}", file=sys.stderr)
+        return 1
     present = sum(1 for r in payload["repos"] if r["exists"])
     clean = sum(1 for r in payload["repos"] if r["status"] == "clean")
     print(
