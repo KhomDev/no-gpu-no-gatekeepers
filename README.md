@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" alt="No GPU, No Gatekeepers" width="180" /></p>
+
 # No GPU, No Gatekeepers
 
 **Ship real, CPU-verified PRs, bug repros, PR reviews, and docs to open-weights AI infrastructure — from any ordinary laptop.**
