@@ -48,6 +48,7 @@ ECOSYSTEM_COMMANDS: dict[str, list[str]] = {
     ],
     "go": ["go test -v ./<pkg> -run <TestName>"],
     "node": ["node --test <target_test>"],
+    "rust": ["cargo test -p <crate> <test_name>", "cargo fmt --check"],
     "mixed": ["python -m pytest <target_test>", "ruff check <changed_files>"],
 }
 

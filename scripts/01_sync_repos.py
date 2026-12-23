@@ -36,7 +36,7 @@ from _common import (
     write_json_atomic,
 )
 
-VALID_ECOSYSTEMS = {"cpp", "python", "go", "node", "mixed"}
+VALID_ECOSYSTEMS = {"cpp", "python", "go", "node", "rust", "mixed"}
 VALID_OUTSIDE_POLICIES = {"open", "restricted", "maintainer_approval"}
 VALID_REVIEW_POLICIES = {"open", "no_unsolicited_agent_reviews"}
 

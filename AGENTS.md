@@ -27,6 +27,16 @@ Do not ask which repository to pick. Rank candidates by **likelihood of merging*
 - `huggingface/transformers`: target `main`; restrict PRs to `contributions-welcome`/maintainer request; **do not post long agent-written reviews on others' PRs**.
 - `OpenHands/OpenHands`: target `main`; linked issue **must** carry `ready-for-dev`; keep PR as draft; preserve `HUMAN:` section verbatim.
 - `ollama/ollama`, `sgl-project/sglang`, `unslothai/unsloth`, `NousResearch/hermes-agent`, `Eigenwise/atomic-agents`: target `main`; outside CPU-verified PRs welcome.
+- `guidance-ai/llguidance`: target `main`; Outside PRs welcome; run cargo fmt, clippy and the Rust tests, and add a grammar test for each fix.
+- `intel/auto-round`: target `main`; Sign-off required (git commit -s) with a REAL NAME: pseudonyms and anonymous sign-offs are refused. Conventional commit titles; run pre-commit on changed files; a change to a .md file needs the matching _CN file.
+- `vllm-project/llm-compressor`: target `main`; Comment on the issue and wait for a maintainer to assign it. Agents must not claim issues or open PRs without a human, and must open PRs in DRAFT; only a human marks them ready. The human author writes the Summary section and posts 'I have reviewed this PR'; an agent must never post it. DCO check runs on PRs.
+- `mlc-ai/xgrammar`: target `main`; Outside PRs welcome; discuss significant changes in an issue first. C++ core with Python tests.
+- `openvinotoolkit/openvino.genai`: target `master`; AI use must follow OpenVINO's AI usage policy: disclose it in the PR description with the human validation done, and never answer reviewers with AI-generated replies. Run pre-commit and keep the PR template checklist. Heavy C++ build.
+- `huggingface/text-embeddings-inference`: target `main`; Outside PRs welcome; keep the PR template checklist and link the issue where the change was discussed.
+- `microsoft/onnxruntime-genai`: target `main`; Microsoft CLA required. No contribution guide in the repo; search open PRs first. Heavy C++ build.
+- `EleutherAI/lm-evaluation-harness`: target `main`; CLA required on the first PR; run pre-commit. Slow queue: check for a competing PR before starting.
+- `open-compass/opencompass`: target `main`; CLA required (PR template checklist); run pre-commit and cover the bug with a unit test. Slow queue.
+- `kvcache-ai/ktransformers`: target `main`; Outside PRs welcome; commit hooks enforce formatting (clang-format, black) and commit messages. Many issues need very large models: take only CPU-reproducible ones.
 
 ## Hard Constraints
 

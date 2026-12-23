@@ -117,7 +117,7 @@ class TestCommonHelpers(unittest.TestCase):
 class TestStage01Manifest(unittest.TestCase):
     def test_load_example_manifest_matches_real_repo_policies(self) -> None:
         entries = stage01.load_manifest(ROOT / "repos.example.json")
-        self.assertEqual(len(entries), 10)
+        self.assertEqual(len(entries), 20)
         by_slug = {e["slug"]: e for e in entries}
         self.assertEqual(by_slug["open-webui/open-webui"]["default_branch"], "dev")
         self.assertEqual(by_slug["open-webui/open-webui"]["outside_prs_policy"], "maintainer_approval")
@@ -127,6 +127,11 @@ class TestStage01Manifest(unittest.TestCase):
         self.assertEqual(
             by_slug["huggingface/transformers"]["review_policy"], "no_unsolicited_agent_reviews"
         )
+        self.assertEqual(by_slug["vllm-project/llm-compressor"]["outside_prs_policy"], "maintainer_approval")
+        self.assertTrue(by_slug["intel/auto-round"]["dco_required"])
+        self.assertEqual(by_slug["openvinotoolkit/openvino.genai"]["default_branch"], "master")
+        self.assertTrue(by_slug["microsoft/onnxruntime-genai"]["cla_required"])
+        self.assertEqual(by_slug["guidance-ai/llguidance"]["ecosystem"], "rust")
 
 
 class TestStage02MergeLikelihoodMining(unittest.TestCase):

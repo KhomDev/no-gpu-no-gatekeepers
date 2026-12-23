@@ -1,6 +1,6 @@
 ---
 name: no-gpu-no-gatekeepers
-description: Contribute real, CPU-verified PRs, bug repros, PR reviews, docs, and deterministic evals to open-weights AI infrastructure (llama.cpp, vllm, transformers, ollama, sglang, unsloth, open-webui, OpenHands, hermes-agent, atomic-agents) from any ordinary laptop without a GPU.
+description: Contribute real, CPU-verified PRs, bug repros, PR reviews, docs, and deterministic evals to open-weights AI infrastructure (llama.cpp, vllm, transformers, ollama, sglang, unsloth, open-webui, OpenHands, hermes-agent, atomic-agents, llguidance, auto-round, llm-compressor, xgrammar, openvino.genai, text-embeddings-inference, onnxruntime-genai, lm-evaluation-harness, opencompass, ktransformers) from any ordinary laptop without a GPU.
 ---
 
 # No GPU, No Gatekeepers — Open-Weights AI Contributor Skill
@@ -9,14 +9,14 @@ description: Contribute real, CPU-verified PRs, bug repros, PR reviews, docs, an
 
 ## Mission & Merge-Likelihood Ranking
 
-Do not ask the user which repository to pick. Rank issues and repositories by **likelihood of merging** using a bounded **0–100 additive score** (so high-mergeability CPU bugs in any of the 10 repos can win on merit instead of being crushed by a multiplicative priority weight):
+Do not ask the user which repository to pick. Rank issues and repositories by **likelihood of merging** using a bounded **0–100 additive score** (so high-mergeability CPU bugs in any of the 20 repos can win on merit instead of being crushed by a multiplicative priority weight):
 
 1. **No linked / competing open PR (hard filter + 25 pts):** Stage 2 filters out linked PRs server-side via `-linked:pr` across all open PRs; Stage 3 runs a targeted per-issue `gh pr list --search <issue>` check that also catches open PRs which only mention the issue. Any issue with a competing open PR is excluded (score 0 / verdict `SKIP`).
 2. **Outside PRs welcome (0–30 pts):** Repos with an open outside-PR policy score `30`; restricted repos (e.g., `llama.cpp`) score `18`; maintainer-approval-gated repos (e.g., `open-webui`, `transformers`) score `8` (boosted to `24` if explicitly labeled `contributions-welcome`, `help wanted`, `good first issue`, or `ready-for-dev`).
 3. **Reproducible on CPU & issue clarity (0–35 pts):** Pure-CPU scope (parsers, CLI, HTTP/OpenAI API, tokenizers, configs, Windows paths, tests), concrete reproduction steps / code blocks / tracebacks, and actionable labels.
-4. **Bounded strategic tie-breaker (1–10 pts):** Small tie-breaker across the 10 target repositories so repos #9–#10 (`hermes-agent`, `atomic-agents`) can outrank lower-mergeability issues in #1.
+4. **Bounded strategic tie-breaker (1–10 pts):** Small tie-breaker by manifest priority (#1 gets 10, #10 and everything after it gets 1), so any of the 20 target repositories can outrank lower-mergeability issues in #1.
 
-## Target Repositories & Real Policy Overrides (10)
+## Target Repositories & Real Policy Overrides (20)
 
 **Hard Rule:** Repository-specific `CONTRIBUTING.md`, `AGENTS.md`, and `.github/PULL_REQUEST_TEMPLATE.md` rules **ALWAYS override** generic lanes.
 
@@ -32,6 +32,16 @@ Do not ask the user which repository to pick. Rank issues and repositories by **
 | 8 | `OpenHands/OpenHands` | `main` | `open` | Keep PR as draft until ready; preserve `HUMAN:` section untouched; the linked issue **must** carry `ready-for-dev` (otherwise `COMMENT_FIRST`) |
 | 9 | `NousResearch/hermes-agent` | `main` | `open` | Outside PRs welcome; search open & merged PRs first |
 | 10 | `Eigenwise/atomic-agents` | `main` | `open` | Outside PRs welcome; follow PEP 8 and add targeted pytest coverage |
+| 11 | `guidance-ai/llguidance` | `main` | `open` | Outside PRs welcome; run cargo fmt, clippy and the Rust tests, and add a grammar test for each fix. |
+| 12 | `intel/auto-round` | `main` | `open` | Sign-off required (git commit -s) with a REAL NAME: pseudonyms and anonymous sign-offs are refused. Conventional commit titles; run pre-commit on changed files; a change to a .md file needs the matching _CN file. |
+| 13 | `vllm-project/llm-compressor` | `main` | `maintainer_approval` | Comment on the issue and wait for a maintainer to assign it. Agents must not claim issues or open PRs without a human, and must open PRs in DRAFT; only a human marks them ready. The human author writes the Summary section and posts 'I have reviewed this PR'; an agent must never post it. DCO check runs on PRs. |
+| 14 | `mlc-ai/xgrammar` | `main` | `open` | Outside PRs welcome; discuss significant changes in an issue first. C++ core with Python tests. |
+| 15 | `openvinotoolkit/openvino.genai` | `master` | `open` | Target branch is master. AI use must follow OpenVINO's AI usage policy: disclose it in the PR description with the human validation done, and never answer reviewers with AI-generated replies. Run pre-commit and keep the PR template checklist. Heavy C++ build. |
+| 16 | `huggingface/text-embeddings-inference` | `main` | `open` | Outside PRs welcome; keep the PR template checklist and link the issue where the change was discussed. |
+| 17 | `microsoft/onnxruntime-genai` | `main` | `open` | Microsoft CLA required. No contribution guide in the repo; search open PRs first. Heavy C++ build. |
+| 18 | `EleutherAI/lm-evaluation-harness` | `main` | `open` | CLA required on the first PR; run pre-commit. Slow queue: check for a competing PR before starting. |
+| 19 | `open-compass/opencompass` | `main` | `open` | CLA required (PR template checklist); run pre-commit and cover the bug with a unit test. Slow queue. |
+| 20 | `kvcache-ai/ktransformers` | `main` | `open` | Outside PRs welcome; commit hooks enforce formatting (clang-format, black) and commit messages. Many issues need very large models: take only CPU-reproducible ones. |
 
 ## Hardware & Safety Constraints
 

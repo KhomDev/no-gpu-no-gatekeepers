@@ -32,7 +32,7 @@ python scripts/ngng.py bundle --summary "Minimal CPU-verified fix with regressio
 
 ## Merge-Likelihood Ranking & Real Repo Policy Overrides
 
-Candidates are ranked 0–100 by **likelihood of merging**: (1) no linked/competing open PR (`-linked:pr` server-side + targeted per-issue PR search), (2) outside PRs welcome policy, (3) CPU reproducibility & clarity, plus a small 1–10 tie-breaker so all 10 repos can win on merit.
+Candidates are ranked 0–100 by **likelihood of merging**: (1) no linked/competing open PR (`-linked:pr` server-side + targeted per-issue PR search), (2) outside PRs welcome policy, (3) CPU reproducibility & clarity, plus a small 1–10 tie-breaker so all 20 repos can win on merit.
 
 Repo-specific `CONTRIBUTING.md` / `AGENTS.md` rules always override generic lanes:
 - `open-webui/open-webui`: targets `dev` (PRs to `main` are closed); maintainer request required (`COMMENT_FIRST`); preserve CLA section.
@@ -40,6 +40,12 @@ Repo-specific `CONTRIBUTING.md` / `AGENTS.md` rules always override generic lane
 - `ggml-org/llama.cpp`: targets `master`; bans trivial/one-off PRs and **unsolicited third-party PR reviews**; preserves `Requirements` + AI usage disclosure; fully autonomous agents must not contribute.
 - `huggingface/transformers`: restricts PRs to `contributions-welcome`/maintainer request and asks not to post long agent-written reviews on others' PRs.
 - `OpenHands/OpenHands`: the linked issue must carry `ready-for-dev`; preserves the `HUMAN:` section.
+- `vllm-project/llm-compressor`: wait for a maintainer to assign the issue; agent PRs open as drafts, and only the human author writes the Summary, posts the review attestation and marks them ready.
+- `intel/auto-round`: sign-off with a real name (no pseudonyms).
+- `openvinotoolkit/openvino.genai`: targets `master`; disclose AI use in the PR, and no AI-generated replies to reviewers.
+- `microsoft/onnxruntime-genai`, `EleutherAI/lm-evaluation-harness`, `open-compass/opencompass`: CLA required.
+
+All 20 repos, with branches and rules, are in the [SKILL.md table](./SKILL.md) and [`repos.example.json`](./repos.example.json).
 
 ---
 
