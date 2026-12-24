@@ -1,17 +1,3 @@
-"""Stage 5: Verify the committed patch inside the isolated worktree.
-
-Enforces:
-- At least one --cmd CPU verification command is executed and passes
-- Clean working tree (no uncommitted or untracked files) and HEAD != base_sha
-- Lane-aware minimal-diff guardrails (--lane 1: 5 files / 250 lines; --lane 2: 2 files / 50 lines)
-- DCO Signed-off-by commit check using session policy snapshot + live repo policy
-  (immune to preflight.json being overwritten by another repo)
-- Secret and local-path leakage scan over ONLY added lines in git diff <base_sha>..HEAD
-- Verbatim capture of BOTH stdout and stderr
-
-Writes: <state_dir>/verification.json (schema_type="verification")
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -53,7 +39,6 @@ SIGNED_OFF_RE = re.compile(r"(?im)^signed-off-by:[ \t]+[^\s<][^\n<]*?[ \t]<[^>\s
 
 
 def parse_numstat(numstat_output: str) -> dict[str, Any]:
-    """Parse git diff --numstat into file count, line churn, and binary flags."""
     files: list[dict[str, Any]] = []
     added_total = 0
     deleted_total = 0
@@ -91,7 +76,6 @@ def check_dco_signoffs(
     base_sha: str,
     runner: CommandRunner = run_cmd,
 ) -> list[str]:
-    """Return commit SHAs in base_sha..HEAD missing a Signed-off-by trailer."""
     res = runner(
         ["git", "log", "--format=%H%x1f%B%x1e", f"{base_sha}..HEAD"],
         worktree_path,
@@ -115,7 +99,6 @@ def resolve_dco_required(
     state_dir: Path,
     require_dco: bool | None = None,
 ) -> bool:
-    """Determine DCO requirement without allowing cross-repo preflight.json to weaken it."""
     if require_dco is not None:
         return bool(require_dco)
 
@@ -161,7 +144,6 @@ def verify_patch(
     cmd_timeout: float = 120.0,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
-    """Run Stage 5 and write <state_dir>/verification.json."""
     if lane not in LANE_DEFAULTS:
         raise ValueError(f"Unsupported lane: {lane!r} (expected 1 or 2).")
     default_files, default_lines = LANE_DEFAULTS[lane]

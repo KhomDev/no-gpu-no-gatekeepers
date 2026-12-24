@@ -1,11 +1,3 @@
-"""Stage 3: Inspect repo CONTRIBUTING docs, AGENTS.md, PR templates, CLA/DCO gates,
-maintainer-approval / required-label rules, target branch rules, issue state/assignees,
-and overlapping open PRs before writing code.
-
-Emits deterministic verdict: GO | COMMENT_FIRST | SKIP | UNVERIFIED
-Writes: <state_dir>/preflight.json (schema_type="preflight")
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -98,7 +90,6 @@ DEFAULT_PR_SCAN_LIMIT = 100
 
 
 def _strip_non_human_pr_policy_paragraphs(text: str) -> str:
-    """Exclude Dependabot/cooldown paragraphs when checking human PR maintainer-approval gates."""
     if not text:
         return ""
     paragraphs = re.split(r"\n\s*\n", text)
@@ -116,7 +107,6 @@ def detect_policy_signals(
     agents_text: str = "",
     default_branch: str = "main",
 ) -> dict[str, Any]:
-    """Deterministically extract CLA, DCO, maintainer-gate, label-gate, target branch, and template markers."""
     combined = f"{contributing_text}\n{agents_text}\n{pr_template_text}"
     human_policy_text = (
         f"{_strip_non_human_pr_policy_paragraphs(contributing_text)}\n"
@@ -165,7 +155,6 @@ def _find_first_existing(repo_path: Path, relative_paths: Sequence[str]) -> Path
 def _read_local_policy_files(
     repo_path: Path | None,
 ) -> tuple[list[str], str, str | None, str, str]:
-    """Read contributing docs (including docs/contributing/README.md), AGENTS.md, and PR template."""
     if repo_path is None or not repo_path.is_dir():
         return [], "", None, "", ""
 
@@ -269,10 +258,6 @@ def _fetch_open_prs(
     pr_limit: int = 20,
     file_overlap_limit: int = DEFAULT_PR_SCAN_LIMIT,
 ) -> tuple[list[dict[str, Any]], str | None, bool]:
-    """Return (open PRs, error, truncated).
-
-    truncated is True when the repo has more open PRs than the file-overlap scan read.
-    """
     truncated = False
     # 1. Targeted search for PRs referencing this issue number (fast path)
     search_fields = "number,title,body,url,files" if include_files else "number,title,body,url"
@@ -385,10 +370,6 @@ def build_maintainer_comment_draft(
     issue_title: str,
     target_branch: str = "main",
 ) -> str:
-    """Create an honest, human-reviewable maintainer check comment (never auto-posted).
-
-    Makes zero unverified claims (no local reproduction has been run at preflight time).
-    """
     return (
         f"Hi maintainers - before putting together a PR for #{issue_number} ({issue_title}) "
         f"in {repo_slug}, could you confirm whether this issue is open for an external fix "
@@ -410,7 +391,6 @@ def preflight_policy(
     policy_cache: dict[str, tuple[list[str], str, str | None, str, str]] | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
-    """Run Stage 3 and write <state_dir>/preflight.json (or output_path)."""
     repos_state = read_json_state(
         state_dir / "repos.json",
         expected_schema_type="repos",

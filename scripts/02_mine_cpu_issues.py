@@ -1,18 +1,3 @@
-"""Stage 2: Mine open GitHub issues via gh, deterministically filter out
-GPU-only, assigned, excluded-label, and competing-PR issues, and rank surviving
-candidates by likelihood of merging (0-100 bounded additive score):
-
-  1. No linked / competing open PR (hard filter + 25 base points)
-  2. Outside PRs welcome policy (0-30 points)
-  3. Reproducible on CPU & issue clarity (0-35 points)
-  4. Bounded strategic tie-breaker (1-10 points, never crushes repos #9-#10)
-
-By default caps surviving results at --max-per-repo 1 so --top 3 surfaces
-distinct repositories rather than near-identical issues from a single repo.
-
-Writes: <state_dir>/candidates.json (schema_type="candidates")
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -178,12 +163,6 @@ _TEMPLATE_PROMPT_HEADING_RE = re.compile(
 
 
 def strip_issue_template_boilerplate(body: str) -> str:
-    """Strip HTML comments, environment/checklist template sections, and checkbox items.
-
-    Prevents issue-template boilerplate (e.g. 'Your current environment: GPU RTX 4090'
-    or '- [x] I searched the documentation and config') from distorting GPU filtering
-    or inflating CPU-signal scores.
-    """
     if not body:
         return ""
     without_comments = _HTML_COMMENT_RE.sub("", body)
@@ -222,15 +201,6 @@ def classify_gpu_only(
     body: str,
     labels: Sequence[str],
 ) -> tuple[bool, list[str], list[str]]:
-    """Deterministically classify whether an issue requires GPU hardware.
-
-    Strips issue-template boilerplate (environment blocks, HTML comments, checklists)
-    before scanning for GPU or CPU signals.
-
-    Decision order: an explicit CPU marker ('[CPU]' title tag, 'cpu-only', 'without gpu')
-    always keeps the issue; a GPU term in the title or labels, or two in the body, drops it;
-    a single GPU term in passing is dropped only when fewer than two CPU signals back it up.
-    """
     cleaned_body = strip_issue_template_boilerplate(body)
     haystack = f"{title}\n{cleaned_body}\n{' '.join(labels)}".lower()
     gpu_hits = [label for label, pat in GPU_KEYWORD_PATTERNS if pat.search(haystack)]
@@ -248,7 +218,6 @@ def classify_gpu_only(
 
 
 def find_competing_prs(issue_number: int, open_prs: Sequence[dict[str, Any]]) -> list[int]:
-    """Return sorted PR numbers that already reference issue_number."""
     pattern = re.compile(rf"(?<!\d)#{int(issue_number)}(?!\d)")
     competing: list[int] = []
     for pr in open_prs:
@@ -270,15 +239,6 @@ def score_candidate_breakdown(
     outside_prs_policy: str = "open",
     has_competing_pr: bool = False,
 ) -> dict[str, float]:
-    """Compute a bounded (0-100) merge-likelihood score and its transparent breakdown.
-
-    Factors:
-    - no_competing_pr: 25 pts (0 total if a competing open PR exists)
-    - outside_prs_welcome: 0-30 pts (open=30, restricted=18, maintainer_approval=8,
-      boosted to 24 if explicitly labeled contributions-welcome/help wanted/ready-for-dev)
-    - cpu_reproducibility: 0-35 pts (CPU signals, repro block/traceback, actionable labels)
-    - strategic_tiebreaker: 1-10 pts (bounded so repos #9-#10 can beat lower-mergeability #1)
-    """
     if has_competing_pr:
         return {
             "no_competing_pr": 0.0,
@@ -339,7 +299,6 @@ def score_candidate(
     outside_prs_policy: str = "open",
     has_competing_pr: bool = False,
 ) -> float:
-    """Return the bounded 0-100 merge-likelihood score."""
     return score_candidate_breakdown(
         repo_priority=repo_priority,
         issue=issue,
@@ -372,7 +331,6 @@ def mine_cpu_issues(
     repos_filter: Sequence[str] | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
-    """Run Stage 2 and write <state_dir>/candidates.json."""
     repos_state = read_json_state(
         state_dir / "repos.json",
         expected_schema_type="repos",

@@ -1,9 +1,3 @@
-"""Stage 1: Inspect local repository clones, optionally fast-forward clean branches,
-detect fork/upstream remotes, and detect locally available CPU toolchains.
-
-Writes: <state_dir>/repos.json (schema_type="repos")
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -42,7 +36,6 @@ VALID_REVIEW_POLICIES = {"open", "no_unsolicited_agent_reviews"}
 
 
 def load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
-    """Load and validate the repository manifest JSON."""
     if not manifest_path.exists():
         raise StateError(f"Manifest not found: {manifest_path}")
     try:
@@ -137,7 +130,6 @@ def inspect_local_repo(
     runner: CommandRunner = run_cmd,
     user_lookup: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
-    """Inspect a single local repository clone without mutating dirty working trees."""
     repo_path = resolve_contained_path(repos_root, entry["local_dir"])
     record: dict[str, Any] = {
         **entry,
@@ -221,7 +213,6 @@ def sync_repos(
     pull: bool = False,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
-    """Run Stage 1 and write <state_dir>/repos.json."""
     entries = load_manifest(manifest_path)
     ensure_state_dir(state_dir)
     # One login lookup shared by every clone, made only if some clone needs it.

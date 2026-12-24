@@ -1,5 +1,3 @@
-"""End-to-end 6-stage integration tests using real local git repos and worktrees."""
-
 from __future__ import annotations
 
 import importlib
@@ -42,7 +40,6 @@ def _create_temp_git_repo(
     default_branch: str = "main",
     add_github_remotes: tuple[str, str | None] | None = None,
 ) -> Path:
-    """Create a real bare origin + local clone with a sample Python module and test."""
     bare = base_dir / f"{repo_name}.git"
     clone = base_dir / repo_name
     _git(base_dir, "init", "--bare", str(bare))
@@ -94,8 +91,6 @@ def _make_hybrid_runner(
     fail_gh_prs: bool = False,
     recorded_gh_calls: list[list[str]] | None = None,
 ) -> _common.CommandRunner:
-    """Delegate real git/python calls to run_cmd while mocking gh queries deterministically."""
-
     def runner(argv, cwd, timeout):
         cmd = list(argv)
         if cmd and cmd[0] == "gh":

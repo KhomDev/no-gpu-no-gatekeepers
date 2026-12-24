@@ -1,13 +1,3 @@
-"""Stage 6: Re-verify the committed worktree, render the PR body from verified
-state artifacts, and print safe POSIX and PowerShell push/PR commands targeting
-the user's fork remote (NEVER upstream origin or an unverified remote).
-
-STRICT HUMAN-IN-THE-LOOP: This script NEVER runs git push, gh pr create,
-or any remote GitHub mutation.
-
-Writes: <state_dir>/pr_body.md
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -73,7 +63,6 @@ MANDATORY_SECTION_RE = re.compile(
 
 
 def _display_command(argv: Sequence[str]) -> str:
-    """Format an argv list for public PR logs without exposing local tool home paths."""
     if not argv:
         return ""
     parts = [str(a) for a in argv]
@@ -84,7 +73,6 @@ def _display_command(argv: Sequence[str]) -> str:
 
 
 def _trim_preserving_tail(text: str, limit: int = MAX_LOG_CHARS) -> str:
-    """Keep full output up to limit; if longer, preserve both head and tail summary."""
     cleaned = text.strip()
     if len(cleaned) <= limit:
         return cleaned
@@ -138,7 +126,6 @@ def _render_human_agent_template(
     template_raw: str,
     agent_content: str,
 ) -> str:
-    """Preserve HUMAN: section verbatim untouched and populate only AGENT: section."""
     agent_match = re.search(r"(?m)^(\s*(?:#+\s*)?AGENT\s*:).*$", template_raw)
     if not agent_match:
         return f"{template_raw.rstrip()}\n\nAGENT:\n{agent_content}\n"
@@ -154,7 +141,6 @@ def _render_human_agent_template(
 
 
 def _extract_mandatory_sections(template_raw: str) -> list[str]:
-    """Extract markdown sections that must not be deleted (e.g. llama.cpp Requirements, CLA)."""
     if not template_raw.strip():
         return []
     blocks = re.split(r"(?m)(?=^#{1,3}\s+)", template_raw)
@@ -172,7 +158,6 @@ def render_pr_body(
     verification: dict[str, Any],
     summary: str | None = None,
 ) -> str:
-    """Render PR body Markdown from verified state artifacts."""
     issue = session["issue"]
     issue_num = int(issue["number"])
     issue_title = str(issue.get("title") or f"Issue #{issue_num}")
@@ -234,7 +219,6 @@ def _reverify_worktree_state(
     dco_required: bool,
     runner: CommandRunner,
 ) -> None:
-    """Re-verify worktree integrity at bundle time to prevent post-verify tampering."""
     worktree_path = Path(session["worktree_path"]).resolve()
     if not worktree_path.is_dir():
         raise PolicyGateError(f"Worktree directory missing at bundle time: {worktree_path}")
@@ -292,7 +276,6 @@ def render_pr_bundle(
     fork_owner: str | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
-    """Run Stage 6, re-verify worktree, scan rendered body for leaks, and return safe commands."""
     session = read_json_state(
         state_dir / "session.json",
         expected_schema_type="session",

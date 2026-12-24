@@ -1,10 +1,3 @@
-"""Shared stdlib-only utilities for the No GPU, No Gatekeepers pipeline.
-
-All file I/O uses explicit UTF-8 encoding, all subprocess invocations enforce
-shell=False, and all state transitions use atomic JSON writes with schema
-validation.
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,25 +35,23 @@ TYPOGRAPHIC_DOUBLE_QUOTES = "\u201c\u201d\u201e\u201f"
 
 
 class PipelineError(Exception):
-    """Base error for deterministic pipeline failures."""
+    pass
 
 
 class StateError(PipelineError, ValueError):
-    """Raised when a state artifact is missing, corrupted, or invalid."""
+    pass
 
 
 class PathTraversalError(PipelineError, ValueError):
-    """Raised when a path attempts to escape its allowed root directory."""
+    pass
 
 
 class PolicyGateError(PipelineError):
-    """Raised when a stage is blocked by a policy or verification gate."""
+    pass
 
 
 @dataclass(frozen=True)
 class CommandResult:
-    """Structured result from a shell=False subprocess execution."""
-
     argv: list[str]
     returncode: int
     stdout: str
@@ -76,8 +67,6 @@ CommandRunner = Callable[[Sequence[str], Path | None, float], CommandResult]
 
 @dataclass(frozen=True)
 class SecretFinding:
-    """Redacted finding from the secret and local-path leakage scanner."""
-
     kind: str
     line_number: int
     redacted_match: str
@@ -113,19 +102,16 @@ _LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 def use_utf8_output() -> None:
-    """Print UTF-8 even when piped: Windows would otherwise crash on an emoji in an issue title."""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def utc_now_iso() -> str:
-    """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
 def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
-    """Terminate an entire subprocess tree cleanly on both Windows and POSIX."""
     if os.name == "nt":
         subprocess.run(
             ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
@@ -156,7 +142,6 @@ def run_cmd(
     cwd: Path | None = None,
     timeout: float = 60.0,
 ) -> CommandResult:
-    """Run a command strictly with shell=False, killing the full process tree on timeout."""
     cmd = [str(part) for part in argv]
     if not cmd or not cmd[0].strip():
         raise ValueError("Command argv must be a non-empty sequence of strings.")
@@ -219,10 +204,6 @@ def run_cmd(
 
 
 def split_command(command_str: str) -> list[str]:
-    """Split a CLI command string into argv without invoking a shell.
-
-    Preserves Windows backslash paths while stripping matching outer quotes.
-    """
     if not isinstance(command_str, str) or not command_str.strip():
         raise ValueError("Command string must be non-empty.")
     if "\x00" in command_str:
@@ -251,12 +232,6 @@ def _sanitize_shell_arg_text(value: str) -> str:
 
 
 def sanitize_title(title: str, max_len: int = 100) -> str:
-    """Sanitize a PR/issue title so it cannot inject flags into Windows PowerShell 5.1 native calls.
-
-    Replaces ASCII and typographic double quotes with ASCII single quotes, strips
-    control characters and newlines, collapses runs of whitespace, trims to max_len, and
-    drops trailing backslashes (which would escape the closing quote of a native argument).
-    """
     cleaned = _sanitize_shell_arg_text(title)
     cleaned = cleaned.replace('"', "'")
     for ch in TYPOGRAPHIC_DOUBLE_QUOTES:
@@ -268,19 +243,11 @@ def sanitize_title(title: str, max_len: int = 100) -> str:
 
 
 def quote_posix(value: str) -> str:
-    """Safely quote a single argument for POSIX shells (bash/zsh/sh)."""
     cleaned = _sanitize_shell_arg_text(value)
     return shlex.quote(cleaned)
 
 
 def quote_powershell(value: str) -> str:
-    """Safely quote a single literal string argument for Windows PowerShell / pwsh.
-
-    PowerShell treats Unicode typographic single quotes (U+2018, U+2019, U+201A,
-    U+201B) as single-quote string delimiters. We normalize those to ASCII "'"
-    first and then double every ASCII "'" inside single quotes so PowerShell
-    parses the entire result as one literal string token with zero code execution.
-    """
     cleaned = _sanitize_shell_arg_text(value)
     for ch in POWERSHELL_TYPOGRAPHIC_QUOTES:
         cleaned = cleaned.replace(ch, "'")
@@ -289,12 +256,6 @@ def quote_powershell(value: str) -> str:
 
 
 def quote_powershell_native(value: str) -> str:
-    """Quote an argument for passing to a native executable (e.g. gh.exe) on PowerShell 5.1.
-
-    On Windows PowerShell 5.1, an unescaped '"' inside a single-quoted string
-    splits argv inside Win32 CommandLineToArgvW. We replace double quotes with
-    single quotes before applying PowerShell single-quoting.
-    """
     cleaned = _sanitize_shell_arg_text(value)
     cleaned = cleaned.replace('"', "'")
     for ch in TYPOGRAPHIC_DOUBLE_QUOTES:
@@ -303,7 +264,6 @@ def quote_powershell_native(value: str) -> str:
 
 
 def parse_github_remote_url(url: str) -> tuple[str, str] | None:
-    """Parse a GitHub HTTPS or SSH remote URL into (owner, repo), or None."""
     match = GITHUB_REMOTE_RE.match(url.strip())
     if not match:
         return None
@@ -311,7 +271,6 @@ def parse_github_remote_url(url: str) -> tuple[str, str] | None:
 
 
 def detect_gh_user(runner: CommandRunner = run_cmd) -> str | None:
-    """Return the authenticated GitHub login via gh api user, or None if unavailable."""
     res = runner(["gh", "api", "user", "--jq", ".login"], None, 10.0)
     if res.returncode != 0 or res.timed_out:
         return None
@@ -338,7 +297,6 @@ def is_upstream_remote(
     upstream_aliases: Sequence[str] = (),
     runner: CommandRunner = run_cmd,
 ) -> bool:
-    """Return True when pushing to `remote` would write to the upstream repository."""
     res = runner(["git", "remote", "get-url", "--push", remote], repo_path, 15.0)
     parsed = parse_github_remote_url(res.stdout) if res.returncode == 0 else None
     return parsed is not None and parsed[0].lower() in _upstream_owner_set(
@@ -354,14 +312,6 @@ def detect_fork_remote(
     runner: CommandRunner = run_cmd,
     user_lookup: Callable[[], str | None] | None = None,
 ) -> dict[str, str | None]:
-    """Inspect git remotes to distinguish upstream (and its aliases) from the user's fork remote.
-
-    Never assumes an arbitrary non-upstream owner (such as a renamed upstream org)
-    is the user's fork. When authenticated user / expected_fork_owner is known, a
-    remote is accepted as a fork only if its owner matches that user. When offline
-    (owner unknown), only an explicit remote named 'fork' is accepted — never 'origin'.
-    Pass user_lookup to share one cached login lookup across many repositories.
-    """
     upstream_owners = _upstream_owner_set(upstream_slug, upstream_aliases)
 
     res = runner(["git", "remote", "-v"], repo_path, 15.0)
@@ -421,14 +371,12 @@ def detect_fork_remote(
 
 
 def ensure_state_dir(state_dir: Path) -> Path:
-    """Create and return the pipeline state directory."""
     resolved = state_dir.resolve()
     resolved.mkdir(parents=True, exist_ok=True)
     return resolved
 
 
 def write_text_atomic(path: Path, text: str) -> Path:
-    """Atomically write UTF-8 text to disk."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     tmp_path = Path(tmp_name)
@@ -450,7 +398,6 @@ def write_json_atomic(
     payload: dict[str, Any],
     schema_type: str,
 ) -> Path:
-    """Atomically write a versioned JSON state artifact."""
     if not isinstance(payload, dict):
         raise StateError("State payload must be a JSON object.")
     envelope = dict(payload)
@@ -466,7 +413,6 @@ def read_json_state(
     expected_schema_type: str | None = None,
     required_keys: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Read and validate a JSON state artifact."""
     if not path.exists():
         raise StateError(f"State file not found: {path}")
     try:
@@ -497,7 +443,6 @@ def read_json_state(
 
 
 def validate_repo_slug(slug: str) -> str:
-    """Validate an owner/repo slug strictly."""
     if not isinstance(slug, str):
         raise TypeError("Repo slug must be a string.")
     cleaned = slug.strip()
@@ -510,7 +455,6 @@ def validate_repo_slug(slug: str) -> str:
 
 
 def sanitize_slug(raw: str, max_len: int = 48, fallback: str = "item") -> str:
-    """Convert arbitrary untrusted text into a strictly safe, idempotent ASCII slug."""
     if max_len < 1:
         raise ValueError("max_len must be >= 1")
     text = raw if isinstance(raw, str) else str(raw)
@@ -531,7 +475,6 @@ def sanitize_branch_name(
     prefix: str = "fix",
     max_len: int = 72,
 ) -> str:
-    """Build a strictly git-safe, shell-safe branch name like fix/123-short-slug."""
     clean_prefix = sanitize_slug(prefix, max_len=16, fallback="fix")
     issue_digits = re.sub(r"[^0-9]", "", str(issue_number))
     issue_part = issue_digits[:10] if issue_digits else "0"
@@ -545,7 +488,6 @@ def sanitize_branch_name(
 
 
 def is_safe_git_branch(branch: str) -> bool:
-    """Return True iff branch satisfies strict git-ref and shell safety invariants."""
     if not branch or len(branch) > 120:
         return False
     if branch.startswith(("-", ".", "/")) or branch.endswith((".", "/", "-", ".lock")):
@@ -558,7 +500,6 @@ def is_safe_git_branch(branch: str) -> bool:
 
 
 def resolve_contained_path(base_dir: Path, raw_path: str | Path) -> Path:
-    """Resolve raw_path strictly inside base_dir, blocking traversal on all OSes."""
     raw_str = str(raw_path)
     if not raw_str or not raw_str.strip():
         raise PathTraversalError("Path must not be empty.")
@@ -586,7 +527,6 @@ def resolve_contained_path(base_dir: Path, raw_path: str | Path) -> Path:
 def detect_toolchains(
     which_fn: Callable[[str], str | None] = shutil.which,
 ) -> dict[str, str | None]:
-    """Detect locally available CPU-only development toolchains."""
     tools = ("git", "gh", "python", "node", "go", "cmake", "ruff")
     found: dict[str, str | None] = {}
     for tool in tools:
@@ -598,7 +538,6 @@ def detect_toolchains(
 
 
 def _redact_match(value: str) -> str:
-    """Return a non-sensitive redacted preview of a matched secret or path."""
     cleaned = value.strip()
     if len(cleaned) <= 8:
         return "[REDACTED]"
@@ -606,7 +545,6 @@ def _redact_match(value: str) -> str:
 
 
 def scan_text_for_leaks(text: str) -> list[SecretFinding]:
-    """Scan text for API keys, tokens, private keys, and local user home paths."""
     if not text:
         return []
     findings: list[SecretFinding] = []
@@ -624,12 +562,6 @@ def scan_text_for_leaks(text: str) -> list[SecretFinding]:
 
 
 def scan_diff_for_leaks(diff_text: str) -> list[SecretFinding]:
-    """Scan ONLY added lines in a unified git diff, so REMOVING a leaked path is allowed.
-
-    File headers are recognised by position (between 'diff --git' and the first '@@'),
-    never by a '+++ ' prefix alone: an added line whose content starts with '++ ' looks
-    identical to a header.
-    """
     if not diff_text:
         return []
     findings: list[SecretFinding] = []
