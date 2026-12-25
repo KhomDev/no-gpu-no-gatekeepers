@@ -295,6 +295,19 @@
       "review_policy": "open",
       "policy_note": "DCO required (git commit -s); a DCO check runs on every PR. Raise an issue before sending a bug fix. Duplicates are common: search open PRs by issue number and by backend file first. Conventional commit titles; fill in the Review evidence section of the PR template.",
       "gpu_ci_note": "GPU and VLM pipelines not run locally (CPU-only host)."
+    },
+    {
+      "slug": "AtomicBot-ai/atomic-agent",
+      "local_dir": "atomic-agent",
+      "priority": 23,
+      "default_branch": "main",
+      "ecosystem": "node",
+      "outside_prs_policy": "restricted",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Not Eigenwise/atomic-agents: this is the desktop, CLI and TUI app. No CONTRIBUTING.md; read the root AGENTS.md and the AGENTS.md of each touched area. Node >=25.7 and npm ci; run npx vitest run <files>, npm run lint, npm run imports:check, npm run typecheck:tests and npm run docs:check. Fill in How it was verified in the PR template and say what was not checked; UI changes need before and after screenshots. New provider presets must meet the admission bar in provider-presets.ts. Outside PRs wait for weeks and are often overtaken by team work: comment on the issue first and take only small fixes.",
+      "gpu_ci_note": "GPU model runs and paid-provider evals not run locally (CPU-only host)."
     }
   ]
 }
