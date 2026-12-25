@@ -69,4 +69,4 @@ ruff check scripts tests
 
 ## License
 
-[MITNC-1.0 (MIT + NO CLAUDE)](./LICENSE)
+[MITNC-1.1 (MIT + No Capture)](./LICENSE)
