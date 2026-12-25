@@ -1,5 +1,3 @@
-"""Adversarial security, injection, tamper, timeout, traversal, leak, and corruption tests."""
-
 from __future__ import annotations
 
 import importlib

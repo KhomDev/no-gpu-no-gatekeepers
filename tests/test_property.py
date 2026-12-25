@@ -1,5 +1,3 @@
-"""Pure-stdlib seeded property-based tests (seed 20261222, >= 120 trials each)."""
-
 from __future__ import annotations
 
 import importlib

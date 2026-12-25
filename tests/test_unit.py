@@ -1,5 +1,3 @@
-"""Unit tests covering _common, stages 01-06, merge-likelihood ranking, and ngng CLI."""
-
 from __future__ import annotations
 
 import importlib

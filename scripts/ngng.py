@@ -1,17 +1,3 @@
-"""Unified CLI entry point for the 6-stage No GPU, No Gatekeepers pipeline.
-
-Subcommands:
-  sync       Stage 1: Inspect local clones & CPU toolchains -> repos.json
-  mine       Stage 2: Mine & rank CPU issues by merge likelihood -> candidates.json
-  preflight  Stage 3: Check CONTRIBUTING/PR template/competing PRs -> preflight.json
-  scaffold   Stage 4: Create sanitized branch + isolated git worktree -> session.json
-  verify     Stage 5: Enforce committed diff guardrails, DCO, leak scan & CPU tests -> verification.json
-  bundle     Stage 6: Re-verify commit, render pr_body.md & print safe fork push/PR commands
-  scout      Lane 1 shortcut: chain sync -> mine -> preflight for top N candidates,
-             clearing stale preflight.json first and selecting the highest-ranked GO
-             candidate into preflight.json
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -61,19 +47,6 @@ def run_scout(
     repos_filter: Sequence[str] | None = None,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
-    """Chain Stage 1 (sync) -> Stage 2 (mine) -> Stage 3 (preflight) for top N candidates.
-
-    Walks down the ranking until `top` candidates are GO (or MAX_CHECKS_PER_GO * top have
-    been checked), then numbers the results GO-first so #1 is always the promoted pick.
-
-    Clears any stale preflight.json and scout_summary.json before starting so an old GO can
-    never survive an empty or failing run, including through scaffold --candidate.
-
-    Writes each candidate's preflight to .ngng-state/preflight_<slug>_<issue>.json, writes
-    .ngng-state/scout_summary.json,
-    and promotes ONLY the highest-ranked GO candidate to .ngng-state/preflight.json
-    (or the #1 non-GO candidate if none are GO so scaffold safely refuses).
-    """
     ensure_state_dir(state_dir)
     for stale_name in ("preflight.json", "scout_summary.json"):
         (state_dir / stale_name).unlink(missing_ok=True)

@@ -1,13 +1,3 @@
-"""Stage 4: Create a sanitized branch and isolated git worktree off the repository's
-target branch (preferring the fetched upstream tracking ref, never falling back to HEAD),
-never dirtying the source repository working tree.
-
-Refuses any preflight verdict other than GO (blocks SKIP, COMMENT_FIRST, and
-UNVERIFIED) unless --force is explicitly passed.
-
-Writes: <state_dir>/session.json (schema_type="session")
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -73,10 +63,6 @@ def _resolve_base_ref(
     fetch: bool,
     runner: CommandRunner,
 ) -> str:
-    """Resolve the git base ref safely, fetching it from upstream first.
-
-    Never falls back silently to HEAD, to a stale tracking ref, or to the user's fork.
-    """
     if explicit_base_ref:
         verify = runner(["git", "rev-parse", "--verify", explicit_base_ref], repo_path, 15.0)
         if verify.returncode != 0:
@@ -192,7 +178,6 @@ def scaffold_worktree(
     force: bool = False,
     runner: CommandRunner = run_cmd,
 ) -> dict[str, Any]:
-    """Run Stage 4 and write <state_dir>/session.json."""
     preflight = _load_selected_preflight(
         state_dir=state_dir,
         candidate=candidate,

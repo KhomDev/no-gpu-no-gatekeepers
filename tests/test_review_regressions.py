@@ -1,20 +1,3 @@
-"""Red-first regression tests for every review finding.
-
-Covers:
-- Must-Fix #1-#7 (PS 5.1 double-quote arg injection, upstream alias fork bypass,
-  broken gh repo fork command, --target-file overlap, cross-repo state mixing,
-  stale GO surviving empty scout, worktree base ref safety)
-- New Contradictions #8-#10 (transformers contributions-welcome, OpenHands
-  Dependabot false-positive + ready-for-dev, scaffold --candidate N)
-- Not Touched #11-#14 (leak scanner hf_/MSYS/escaped Windows + allow deletions,
-  GPU filter env stripping & kernel catches, clean CLI errors & nonzero scout
-  on missing gh, full sabotage/mutation gate coverage)
-- Ranking #15-#16 (strip template boilerplate before scoring, max 1 per repo)
-- TestLatestReview: [CPU] issues kept, stale scout_summary, failed issue lookup, upstream
-  fetch, upstream push refusal, scout filling its GO list, leak/DCO edge cases, AI-policy
-  notices, and the five gates earlier suites did not cover
-"""
-
 from __future__ import annotations
 
 import importlib
@@ -92,8 +75,6 @@ def _write_manifest(path: Path, entries: list[dict]) -> Path:
 
 
 class TestReviewRegressions(unittest.TestCase):
-    """Strict red-first regression suite for all 16 review items."""
-
     # ------------------------------------------------------------------
     # Must-Fix #1: PowerShell 5.1 double-quote argument injection
     # ------------------------------------------------------------------
@@ -1337,8 +1318,6 @@ def _issue(number: int, title: str = "CLI parser bug", labels: tuple[str, ...] =
 
 
 class TestLatestReview(unittest.TestCase):
-    """One test per finding of the latest review, plus previously uncovered gates."""
-
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -1350,7 +1329,6 @@ class TestLatestReview(unittest.TestCase):
         self.calls: list[list[str]] = []
 
     def gh(self, argv, cwd, timeout):
-        """Fake gh; real git. Names in self.broken make that gh subcommand fail."""
         argv = list(argv)
         if argv[0] != "gh":
             return common.run_cmd(argv, cwd, timeout)
@@ -1388,7 +1366,6 @@ class TestLatestReview(unittest.TestCase):
         )
 
     def session(self, number: int = 5, **extra) -> Path:
-        """Sync one repo, preflight it to GO and scaffold; return the worktree."""
         stage01.sync_repos(self.repos("demo", **extra), self.tmp, self.state, runner=self.gh)
         stage03.preflight_policy(self.state, "org/demo", number, "Bug", runner=self.gh)
         sess = stage04.scaffold_worktree(
@@ -1456,7 +1433,6 @@ class TestLatestReview(unittest.TestCase):
 
     # --- Must-fix 4: scaffold fetches upstream ----------------------------------
     def _stale_clone(self) -> tuple[Path, str]:
-        """A clone whose origin gained a commit it has not fetched. Returns (bare, new sha)."""
         bare, _clone = _init_clone_with_bare(self.tmp, "demo")
         manifest = _write_manifest(
             self.tmp / "repos.json", [{"slug": "org/demo", "local_dir": "demo", "priority": 1}]
