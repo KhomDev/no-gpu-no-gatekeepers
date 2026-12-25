@@ -37,6 +37,8 @@ Do not ask which repository to pick. Rank candidates by **likelihood of merging*
 - `EleutherAI/lm-evaluation-harness`: target `main`; CLA required on the first PR; run pre-commit. Slow queue: check for a competing PR before starting.
 - `open-compass/opencompass`: target `main`; CLA required (PR template checklist); run pre-commit and cover the bug with a unit test. Slow queue.
 - `kvcache-ai/ktransformers`: target `main`; Outside PRs welcome; commit hooks enforce formatting (clang-format, black) and commit messages. Many issues need very large models: take only CPU-reproducible ones.
+- `embeddings-benchmark/mteb`: target `main`; PR description of at most 2,000 characters; one change per PR; prefix the title (`fix:`, `model:`, `dataset:`). Do not open an issue and then a PR for it at once, do not tag maintainers, and add no tests for a single task or model. Maintainers decline niche fixes and changes that alter existing scores.
+- `docling-project/docling`: target `main`; DCO required (`git commit -s`); a DCO check runs on every PR. Raise an issue before sending a bug fix. Duplicates are common: search open PRs by issue number and by backend file first. Conventional commit titles; fill in the Review evidence section of the PR template.
 
 ## Hard Constraints
 
