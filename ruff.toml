@@ -3,3 +3,4 @@ line-length = 110
 
 [lint.per-file-ignores]
 "scripts/0*.py" = ["N999"]
+"count/*.py" = ["I001", "PLW1510", "FURB167", "FURB192"]
