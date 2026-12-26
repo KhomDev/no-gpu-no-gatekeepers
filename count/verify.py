@@ -100,4 +100,5 @@ def main():
     print(f"REAL: {total:,}   version 1.0: {real['1.0']:,}   version 1.1: {real['1.1']:,}")
 
 
-main()
+if __name__ == "__main__":
+    main()
