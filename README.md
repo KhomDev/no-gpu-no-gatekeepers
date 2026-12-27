@@ -32,7 +32,7 @@ python scripts/ngng.py bundle --summary "Minimal CPU-verified fix with regressio
 
 ## Merge-Likelihood Ranking & Real Repo Policy Overrides
 
-Candidates are ranked 0–100 by **likelihood of merging**: (1) no linked/competing open PR (`-linked:pr` server-side + targeted per-issue PR search), (2) outside PRs welcome policy, (3) CPU reproducibility & clarity, plus a small 1–10 tie-breaker so all 23 repos can win on merit.
+Candidates are ranked 0–100 by **likelihood of merging**: (1) no linked/competing open PR (`-linked:pr` server-side + targeted per-issue PR search), (2) outside PRs welcome policy, (3) CPU reproducibility & clarity, plus a small 1–10 tie-breaker so all 24 repos can win on merit.
 
 Repo-specific `CONTRIBUTING.md` / `AGENTS.md` rules always override generic lanes:
 - `open-webui/open-webui`: targets `dev` (PRs to `main` are closed); maintainer request required (`COMMENT_FIRST`); preserve CLA section.
@@ -47,8 +47,9 @@ Repo-specific `CONTRIBUTING.md` / `AGENTS.md` rules always override generic lane
 - `docling-project/docling`: DCO required; raise an issue before a bug fix.
 - `embeddings-benchmark/mteb`: PR descriptions of at most 2,000 characters; no issue-then-PR.
 - `AtomicBot-ai/atomic-agent`: outside PRs wait for weeks; comment on the issue first.
+- `openwaldo/waldo`: DCO required; open an issue before a large or cross-domain change.
 
-All 23 repos, with branches and rules, are in the [SKILL.md table](./SKILL.md) and [`repos.example.json`](./repos.example.json).
+All 24 repos, with branches and rules, are in the [SKILL.md table](./SKILL.md) and [`repos.example.json`](./repos.example.json).
 
 ---
 

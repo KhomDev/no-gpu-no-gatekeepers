@@ -308,6 +308,19 @@
       "review_policy": "open",
       "policy_note": "Not Eigenwise/atomic-agents: this is the desktop, CLI and TUI app. No CONTRIBUTING.md; read the root AGENTS.md and the AGENTS.md of each touched area. Node >=25.7 and npm ci; run npx vitest run <files>, npm run lint, npm run imports:check, npm run typecheck:tests and npm run docs:check. Fill in How it was verified in the PR template and say what was not checked; UI changes need before and after screenshots. New provider presets must meet the admission bar in provider-presets.ts. Outside PRs wait for weeks and are often overtaken by team work: comment on the issue first and take only small fixes.",
       "gpu_ci_note": "GPU model runs and paid-provider evals not run locally (CPU-only host)."
+    },
+    {
+      "slug": "openwaldo/waldo",
+      "local_dir": "waldo",
+      "priority": 24,
+      "default_branch": "main",
+      "ecosystem": "go",
+      "outside_prs_policy": "open",
+      "dco_required": true,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Go CLI for open training corpora and small models. DCO required (git commit -s); CI rejects a PR with any unsigned commit. Read AGENTS.md and the matching contract under docs/ first. Open an issue before a large or cross-domain change; a durable format or architecture change needs an ADR. Run gofmt -w . and WALDO_TEST_CPU_ONLY=1 ./testing/all.sh; it does not build on Windows, so use Linux, macOS or WSL. Add a regression test that fails without the fix, and fill in the Contracts section of the PR template. No fetchers, ingest recipes or external converters in this repo. User guides go to openwaldo/docs, corpus metadata to openwaldo/waldo-index.",
+      "gpu_ci_note": "MLX, CUDA/ROCm PyTorch and TorchTitan lifecycle tests not run locally (CPU-only host)."
     }
   ]
 }
