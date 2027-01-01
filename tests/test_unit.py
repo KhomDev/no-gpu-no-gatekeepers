@@ -115,7 +115,7 @@ class TestCommonHelpers(unittest.TestCase):
 class TestStage01Manifest(unittest.TestCase):
     def test_load_example_manifest_matches_real_repo_policies(self) -> None:
         entries = stage01.load_manifest(ROOT / "repos.example.json")
-        self.assertEqual(len(entries), 24)
+        self.assertEqual(len(entries), 39)
         by_slug = {e["slug"]: e for e in entries}
         self.assertEqual(by_slug["open-webui/open-webui"]["default_branch"], "dev")
         self.assertEqual(by_slug["open-webui/open-webui"]["outside_prs_policy"], "maintainer_approval")
@@ -135,6 +135,9 @@ class TestStage01Manifest(unittest.TestCase):
         self.assertEqual(by_slug["AtomicBot-ai/atomic-agent"]["outside_prs_policy"], "restricted")
         self.assertEqual(by_slug["openwaldo/waldo"]["ecosystem"], "go")
         self.assertTrue(by_slug["openwaldo/waldo"]["dco_required"])
+        self.assertTrue(by_slug["EleutherAI/gpt-neox"]["cla_required"])
+        self.assertTrue(by_slug["NVIDIA/Megatron-LM"]["dco_required"])
+        self.assertEqual(by_slug["huggingface/datatrove"]["outside_prs_policy"], "maintainer_approval")
 
 
 class TestStage02MergeLikelihoodMining(unittest.TestCase):
