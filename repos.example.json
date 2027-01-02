@@ -516,6 +516,19 @@
       "review_policy": "open",
       "policy_note": "NVIDIA Nemotron recipes and tooling. CONTRIBUTING.md: DCO sign-off required (git commit -s), write tests for new features, type hints and docstrings. Run uv run pytest tests/. New recipes follow the data curation, training, evaluation pattern with scale factors. Take docs, tests and CPU-side data or config fixes.",
       "gpu_ci_note": "GPU training and evaluation recipes not run locally (CPU-only host)."
+    },
+    {
+      "slug": "odysseus-dev/odysseus",
+      "local_dir": "odysseus",
+      "priority": 40,
+      "default_branch": "dev",
+      "ecosystem": "python",
+      "outside_prs_policy": "open",
+      "dco_required": false,
+      "cla_required": false,
+      "review_policy": "open",
+      "policy_note": "Self-hosted AI workspace (Python app, JavaScript frontend, AGPL-3.0). Target dev; main is the release branch. Coding agents must open an issue describing the problem before the PR; bulk agent PRs may be closed. Every PR links its issue (Fixes #N) and fills in the PR template, which a CI check enforces. Conventional commits. Run the app and verify the change end to end, or state the gap in How to Test. Read tests/TESTING_STANDARD.md and add a behavioral test that fails without the fix. Anything that renders needs screenshots from the running app, existing CSS tokens and no Unicode emoji. Take paths from src/constants.py. New features need an issue with product: approved; report vulnerabilities privately. Small outside bug fixes often merge within a day and duplicates are common: search open PRs again right before sending.",
+      "gpu_ci_note": "GPU model serving (Cookbook, Ajax) not run locally (CPU-only host)."
     }
   ]
 }

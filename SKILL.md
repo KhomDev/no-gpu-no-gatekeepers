@@ -1,6 +1,6 @@
 ---
 name: no-gpu-no-gatekeepers
-description: Contribute real, CPU-verified PRs, bug repros, PR reviews, docs, and deterministic evals to open-weights AI infrastructure (llama.cpp, vllm, transformers, ollama, sglang, unsloth, open-webui, OpenHands, hermes-agent, atomic-agents, llguidance, auto-round, llm-compressor, xgrammar, openvino.genai, text-embeddings-inference, onnxruntime-genai, lm-evaluation-harness, opencompass, ktransformers, mteb, docling, atomic-agent, waldo, Olmo-core, open-instruct, olmo-eval, reward-bench, gpt-neox, trl, datatrove, lighteval, nanotron, marin, Megatron-LM, Curator, RL, Automodel, Nemotron) from any ordinary laptop without a GPU.
+description: Contribute real, CPU-verified PRs, bug repros, PR reviews, docs, and deterministic evals to open-weights AI infrastructure (llama.cpp, vllm, transformers, ollama, sglang, unsloth, open-webui, OpenHands, hermes-agent, atomic-agents, llguidance, auto-round, llm-compressor, xgrammar, openvino.genai, text-embeddings-inference, onnxruntime-genai, lm-evaluation-harness, opencompass, ktransformers, mteb, docling, atomic-agent, waldo, Olmo-core, open-instruct, olmo-eval, reward-bench, gpt-neox, trl, datatrove, lighteval, nanotron, marin, Megatron-LM, Curator, RL, Automodel, Nemotron, odysseus) from any ordinary laptop without a GPU.
 ---
 
 # No GPU, No Gatekeepers — Open-Weights AI Contributor Skill
@@ -9,14 +9,14 @@ description: Contribute real, CPU-verified PRs, bug repros, PR reviews, docs, an
 
 ## Mission & Merge-Likelihood Ranking
 
-Do not ask the user which repository to pick. Rank issues and repositories by **likelihood of merging** using a bounded **0–100 additive score** (so high-mergeability CPU bugs in any of the 39 repos can win on merit instead of being crushed by a multiplicative priority weight):
+Do not ask the user which repository to pick. Rank issues and repositories by **likelihood of merging** using a bounded **0–100 additive score** (so high-mergeability CPU bugs in any of the 40 repos can win on merit instead of being crushed by a multiplicative priority weight):
 
 1. **No linked / competing open PR (hard filter + 25 pts):** Stage 2 filters out linked PRs server-side via `-linked:pr` across all open PRs; Stage 3 runs a targeted per-issue `gh pr list --search <issue>` check that also catches open PRs which only mention the issue. Any issue with a competing open PR is excluded (score 0 / verdict `SKIP`).
 2. **Outside PRs welcome (0–30 pts):** Repos with an open outside-PR policy score `30`; restricted repos (e.g., `llama.cpp`) score `18`; maintainer-approval-gated repos (e.g., `open-webui`, `transformers`) score `8` (boosted to `24` if explicitly labeled `contributions-welcome`, `help wanted`, `good first issue`, or `ready-for-dev`).
 3. **Reproducible on CPU & issue clarity (0–35 pts):** Pure-CPU scope (parsers, CLI, HTTP/OpenAI API, tokenizers, configs, Windows paths, tests), concrete reproduction steps / code blocks / tracebacks, and actionable labels.
-4. **Bounded strategic tie-breaker (1–10 pts):** Small tie-breaker by manifest priority (#1 gets 10, #10 and everything after it gets 1), so any of the 39 target repositories can outrank lower-mergeability issues in #1.
+4. **Bounded strategic tie-breaker (1–10 pts):** Small tie-breaker by manifest priority (#1 gets 10, #10 and everything after it gets 1), so any of the 40 target repositories can outrank lower-mergeability issues in #1.
 
-## Target Repositories & Real Policy Overrides (39)
+## Target Repositories & Real Policy Overrides (40)
 
 **Hard Rule:** Repository-specific `CONTRIBUTING.md`, `AGENTS.md`, and `.github/PULL_REQUEST_TEMPLATE.md` rules **ALWAYS override** generic lanes.
 
@@ -61,6 +61,7 @@ Do not ask the user which repository to pick. Rank issues and repositories by **
 | 37 | `NVIDIA-NeMo/RL` | `main` | `open` | **DCO required (`git commit -s`)**; fork for external contributors; pre-commit (ruff/pyrefly). Only a human ticks the reviewed-every-line box. CI needs `/ok to test <sha>` from a maintainer. |
 | 38 | `NVIDIA-NeMo/Automodel` | `main` | `open` | **DCO required**; agents follow `AGENTS.md` and `.agents/contributor-skills/`. Run `ruff format .` and `ruff check --fix .`. Fill in Changelog and Code provenance. CPU unit tests run on `L0_Unit_Tests_CPU`. |
 | 39 | `NVIDIA-NeMo/Nemotron` | `main` | `open` | **DCO required (`git commit -s`)**; tests for new features. Run `uv run pytest tests/`. Take docs, tests and CPU-side data or config fixes. |
+| 40 | `odysseus-dev/odysseus` | `dev` | `open` | Self-hosted AI workspace (Python app, JavaScript frontend, AGPL-3.0). Target `dev`; `main` is the release branch. **Coding agents must open an issue describing the problem before the PR**; bulk agent PRs may be closed. Every PR links its issue (`Fixes #N`) and fills in the PR template, which a CI check enforces. Conventional commits. Run the app and verify the change end to end, or state the gap in How to Test. Read `tests/TESTING_STANDARD.md` and add a behavioral test that fails without the fix. Anything that renders needs screenshots from the running app, existing CSS tokens and no Unicode emoji. Take paths from `src/constants.py`. New features need an issue with `product: approved`; report vulnerabilities privately. Small outside bug fixes often merge within a day and duplicates are common: search open PRs again right before sending. |
 
 ## Hardware & Safety Constraints
 

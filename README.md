@@ -32,7 +32,7 @@ python scripts/ngng.py bundle --summary "Minimal CPU-verified fix with regressio
 
 ## Merge-Likelihood Ranking & Real Repo Policy Overrides
 
-Candidates are ranked 0–100 by **likelihood of merging**: (1) no linked/competing open PR (`-linked:pr` server-side + targeted per-issue PR search), (2) outside PRs welcome policy, (3) CPU reproducibility & clarity, plus a small 1–10 tie-breaker so all 39 repos can win on merit.
+Candidates are ranked 0–100 by **likelihood of merging**: (1) no linked/competing open PR (`-linked:pr` server-side + targeted per-issue PR search), (2) outside PRs welcome policy, (3) CPU reproducibility & clarity, plus a small 1–10 tie-breaker so all 40 repos can win on merit.
 
 Repo-specific `CONTRIBUTING.md` / `AGENTS.md` rules always override generic lanes:
 - `open-webui/open-webui`: targets `dev` (PRs to `main` are closed); maintainer request required (`COMMENT_FIRST`); preserve CLA section.
@@ -53,8 +53,9 @@ Repo-specific `CONTRIBUTING.md` / `AGENTS.md` rules always override generic lane
 - `huggingface/datatrove`: open an issue and wait for `/datatrove-triage approved @you` before a PR; reviews come in batches every 4-6 weeks.
 - `NVIDIA/Megatron-LM`, `NVIDIA-NeMo/Curator`: DCO sign-off plus signed commits (`-s -S`). `NVIDIA-NeMo/RL`, `NVIDIA-NeMo/Automodel`, `NVIDIA-NeMo/Nemotron`: DCO sign-off.
 - `marin-community/marin`: no typo fixes, stylistic rewrites or one-shot agent PRs.
+- `odysseus-dev/odysseus`: targets `dev`; coding agents must open an issue before the PR; every PR links an issue, and UI changes need screenshots.
 
-All 39 repos, with branches and rules, are in the [SKILL.md table](./SKILL.md) and [`repos.example.json`](./repos.example.json).
+All 40 repos, with branches and rules, are in the [SKILL.md table](./SKILL.md) and [`repos.example.json`](./repos.example.json).
 
 ---
 
